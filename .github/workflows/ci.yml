@@ -20,6 +20,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Keep the DuckDB pin, flags and cache key in sync with codeql.yml so both workflows share the DuckDB build cache.
 env:
   DUCKDB_TAG: v2.0.0
   DUCKDB_SHA: d54cbbe3df17e8e5ce68312f483b4155836112aa

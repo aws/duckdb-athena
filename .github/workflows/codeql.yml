@@ -1,0 +1,87 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  # Weekly on Monday at 05:41 UTC, off-peak and off the hour.
+  schedule:
+    - cron: '41 5 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+# Keep the DuckDB pin, flags and cache key in sync with ci.yml so both workflows share the DuckDB build cache.
+env:
+  DUCKDB_TAG: v2.0.0
+  DUCKDB_SHA: d54cbbe3df17e8e5ce68312f483b4155836112aa
+  DUCKDB_FLAGS: -DCMAKE_BUILD_TYPE=Release -DBUILD_UNITTESTS=OFF -DDUCKDB_EXPLICIT_VERSION=v2.0.0
+  DUCKDB_TARGETS: duckdb duckdb_static duckdb_platform
+
+jobs:
+  analyze:
+    name: analyze-c-cpp
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      actions: read # read workflow run metadata; needed while the repository is private
+      contents: read
+      security-events: write # upload SARIF results to code scanning
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: duckdb/duckdb
+          ref: ${{ env.DUCKDB_SHA }}
+          path: duckdb
+          persist-credentials: false
+      - name: Set build environment
+        shell: bash
+        run: |
+          {
+            echo "CMAKE_BUILD_PARALLEL_LEVEL=$(getconf _NPROCESSORS_ONLN)"
+            echo "DUCKDB_CACHE_KEY=duckdb-$RUNNER_OS-$RUNNER_ARCH-$DUCKDB_SHA-${ImageVersion:-$(uname -r)}-$(printf %s "$DUCKDB_FLAGS $DUCKDB_TARGETS" | cksum | cut -d ' ' -f 1)"
+            echo "EXTENSION_FLAGS=-DCMAKE_BUILD_TYPE=Release -DDUCKDB_SOURCE_DIR=$GITHUB_WORKSPACE/duckdb -DDUCKDB_VERSION=$DUCKDB_TAG -DEXTENSION_VERSION=$(git describe --tags --always) -DFEDERATION_FORMAT=OFF -DBUILD_TESTING=OFF"
+          } >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: duckdb-build
+        with:
+          path: duckdb/build/shared
+          key: ${{ env.DUCKDB_CACHE_KEY }}
+      # DuckDB is built before CodeQL starts tracing so only the extension's own sources are analyzed.
+      - name: Build DuckDB
+        if: steps.duckdb-build.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          read -ra flags <<< "$DUCKDB_FLAGS"
+          read -ra targets <<< "$DUCKDB_TARGETS"
+          cmake -S duckdb -B duckdb/build/shared "${flags[@]}"
+          cmake --build duckdb/build/shared --config Release --target "${targets[@]}"
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: steps.duckdb-build.outputs.cache-hit != 'true'
+        with:
+          path: duckdb/build/shared
+          key: ${{ env.DUCKDB_CACHE_KEY }}
+      - uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          languages: c-cpp
+          build-mode: manual
+      # No ccache here: a cache hit skips the compiler call that CodeQL traces.
+      - name: Build extension
+        shell: bash
+        run: |
+          read -ra flags <<< "$EXTENSION_FLAGS"
+          cmake -S . -B build-ext "${flags[@]}"
+          cmake --build build-ext --config Release
+      - uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          category: /language:c-cpp
