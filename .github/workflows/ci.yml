@@ -67,6 +67,35 @@ jobs:
           echo "CMAKE_BUILD_PARALLEL_LEVEL=${NUMBER_OF_PROCESSORS:-$(getconf _NPROCESSORS_ONLN)}" >> "$GITHUB_ENV"
           echo "DUCKDB_CACHE_KEY=duckdb-$RUNNER_OS-$RUNNER_ARCH-$DUCKDB_SHA-${ImageVersion:-$(uname -r)}-$(printf %s "$DUCKDB_FLAGS $DUCKDB_TARGETS" | cksum | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
           echo "EXTENSION_FLAGS=-DCMAKE_BUILD_TYPE=Release -DDUCKDB_SOURCE_DIR=${GITHUB_WORKSPACE//\\//}/duckdb -DDUCKDB_VERSION=$DUCKDB_TAG -DEXTENSION_VERSION=$(git describe --tags --always) -DFEDERATION_FORMAT=OFF -DFEDERATION_TEST_TIMEOUT=1800" >> "$GITHUB_ENV"
+      # Visual Studio generators ignore compiler launchers, so ccache is Linux and macOS only.
+      - name: Set up ccache
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update && sudo apt-get install -y ccache
+          else
+            brew install ccache
+          fi
+          {
+            echo "CCACHE_DIR=$RUNNER_TEMP/ccache"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_MAXSIZE=1G"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+          } >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: runner.os != 'Windows'
+        id: ccache
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ env.DUCKDB_SHA }}-${{ hashFiles('**/CMakeLists.txt', '!duckdb/**') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ runner.arch }}-${{ env.DUCKDB_SHA }}-${{ hashFiles('**/CMakeLists.txt', '!duckdb/**') }}-
+            ccache-${{ runner.os }}-${{ runner.arch }}-${{ env.DUCKDB_SHA }}-
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: duckdb-build
         with:
@@ -95,6 +124,18 @@ jobs:
           cmake -S . -B build-static $EXTENSION_FLAGS -DFEDERATION_STATIC_BUILD=ON
           cmake --build build-static --config Release
           ctest --test-dir build-static --build-config Release --output-on-failure --no-tests=error
+      - name: Show ccache statistics
+        if: runner.os != 'Windows'
+        shell: bash
+        run: ccache --show-stats
+      # Save only after a DuckDB rebuild on a branch run; PR and merge queue caches are scoped to temporary refs.
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: >-
+          runner.os != 'Windows' && steps.duckdb-build.outputs.cache-hit != 'true'
+          && github.event_name != 'pull_request' && github.event_name != 'merge_group'
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: Test
         shell: bash
         run: ctest --test-dir build-ext --build-config Release --output-on-failure --no-tests=error
