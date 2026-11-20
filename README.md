@@ -400,7 +400,8 @@ whose data a session can reach.
   and httpfs's proxy and certificate settings — out of any `allowed_configs` allowlist, so they cannot be
   relaxed from SQL afterwards.
 - Leave `allow_unsigned_extensions` off in production.
-- The DuckBook application applies this lock through the SageMaker Studio SDK.
+- An application that hosts DuckDB sessions for its users should apply this lock itself, before any
+  user SQL runs.
 
 ## Build from source
 
