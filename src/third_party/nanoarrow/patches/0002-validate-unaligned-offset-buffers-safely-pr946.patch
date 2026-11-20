@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Athena extension for DuckDB maintainers <noreply@amazon.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH 02/16] validate unaligned offset buffers safely
+
+Origin: backport of https://github.com/apache/arrow-nanoarrow/pull/946,
+  commit 8f81815c7a233d3fc697f43c7aed42e82a4f33be
+
+Offset buffers of string, binary, list and map arrays were read through
+typed pointers during validation, which is undefined behavior when the
+buffer is not aligned to the element size (the C Data interface allows
+that). The reads go through two memcpy helpers on ArrowBufferView.
+---
+ src/nanoarrow/common/array.c        | 38 ++++++++++++++++++-----------
+ src/nanoarrow/common/inline_types.h | 14 +++++++++++
+ 2 files changed, 38 insertions(+), 14 deletions(-)
+
+diff --git a/src/nanoarrow/common/array.c b/src/nanoarrow/common/array.c
+index 68c42d0..fcdf7b2 100644
+--- a/src/nanoarrow/common/array.c
++++ b/src/nanoarrow/common/array.c
+@@ -1257,14 +1257,16 @@ static int ArrowArrayViewValidateDefault(struct ArrowArrayView* array_view,
+     case NANOARROW_TYPE_STRING:
+     case NANOARROW_TYPE_BINARY:
+       if (array_view->buffer_views[1].size_bytes != 0) {
+-        first_offset = array_view->buffer_views[1].data.as_int32[array_view->offset];
++        first_offset = ArrowBufferViewGetInt32Unsafe(&array_view->buffer_views[1],
++                                                     array_view->offset);
+         if (first_offset < 0) {
+           ArrowErrorSet(error, "Expected first offset >= 0 but found %" PRId64,
+                         first_offset);
+           return EINVAL;
+         }
+ 
+-        last_offset = array_view->buffer_views[1].data.as_int32[offset_plus_length];
++        last_offset = ArrowBufferViewGetInt32Unsafe(&array_view->buffer_views[1],
++                                                    offset_plus_length);
+         if (last_offset < 0) {
+           ArrowErrorSet(error, "Expected last offset >= 0 but found %" PRId64,
+                         last_offset);
+@@ -1293,14 +1295,16 @@ static int ArrowArrayViewValidateDefault(struct ArrowArrayView* array_view,
+     case NANOARROW_TYPE_LARGE_STRING:
+     case NANOARROW_TYPE_LARGE_BINARY:
+       if (array_view->buffer_views[1].size_bytes != 0) {
+-        first_offset = array_view->buffer_views[1].data.as_int64[array_view->offset];
++        first_offset = ArrowBufferViewGetInt64Unsafe(&array_view->buffer_views[1],
++                                                     array_view->offset);
+         if (first_offset < 0) {
+           ArrowErrorSet(error, "Expected first offset >= 0 but found %" PRId64,
+                         first_offset);
+           return EINVAL;
+         }
+ 
+-        last_offset = array_view->buffer_views[1].data.as_int64[offset_plus_length];
++        last_offset = ArrowBufferViewGetInt64Unsafe(&array_view->buffer_views[1],
++                                                    offset_plus_length);
+         if (last_offset < 0) {
+           ArrowErrorSet(error, "Expected last offset >= 0 but found %" PRId64,
+                         last_offset);
+@@ -1342,14 +1346,16 @@ static int ArrowArrayViewValidateDefault(struct ArrowArrayView* array_view,
+     case NANOARROW_TYPE_LIST:
+     case NANOARROW_TYPE_MAP:
+       if (array_view->buffer_views[1].size_bytes != 0) {
+-        first_offset = array_view->buffer_views[1].data.as_int32[array_view->offset];
++        first_offset = ArrowBufferViewGetInt32Unsafe(&array_view->buffer_views[1],
++                                                     array_view->offset);
+         if (first_offset < 0) {
+           ArrowErrorSet(error, "Expected first offset >= 0 but found %" PRId64,
+                         first_offset);
+           return EINVAL;
+         }
+ 
+-        last_offset = array_view->buffer_views[1].data.as_int32[offset_plus_length];
++        last_offset = ArrowBufferViewGetInt32Unsafe(&array_view->buffer_views[1],
++                                                    offset_plus_length);
+         if (last_offset < 0) {
+           ArrowErrorSet(error, "Expected last offset >= 0 but found %" PRId64,
+                         last_offset);
+@@ -1370,14 +1376,16 @@ static int ArrowArrayViewValidateDefault(struct ArrowArrayView* array_view,
+ 
+     case NANOARROW_TYPE_LARGE_LIST:
+       if (array_view->buffer_views[1].size_bytes != 0) {
+-        first_offset = array_view->buffer_views[1].data.as_int64[array_view->offset];
++        first_offset = ArrowBufferViewGetInt64Unsafe(&array_view->buffer_views[1],
++                                                     array_view->offset);
+         if (first_offset < 0) {
+           ArrowErrorSet(error, "Expected first offset >= 0 but found %" PRId64,
+                         first_offset);
+           return EINVAL;
+         }
+ 
+-        last_offset = array_view->buffer_views[1].data.as_int64[offset_plus_length];
++        last_offset = ArrowBufferViewGetInt64Unsafe(&array_view->buffer_views[1],
++                                                    offset_plus_length);
+         if (last_offset < 0) {
+           ArrowErrorSet(error, "Expected last offset >= 0 but found %" PRId64,
+                         last_offset);
+@@ -1474,7 +1482,8 @@ static int ArrowAssertIncreasingInt32(struct ArrowBufferView view,
+   }
+ 
+   for (int64_t i = 1; i < view.size_bytes / (int64_t)sizeof(int32_t); i++) {
+-    if (view.data.as_int32[i] < view.data.as_int32[i - 1]) {
++    if (ArrowBufferViewGetInt32Unsafe(&view, i) <
++        ArrowBufferViewGetInt32Unsafe(&view, i - 1)) {
+       ArrowErrorSet(error, "[%" PRId64 "] Expected element size >= 0", i);
+       return EINVAL;
+     }
+@@ -1490,7 +1499,8 @@ static int ArrowAssertIncreasingInt64(struct ArrowBufferView view,
+   }
+ 
+   for (int64_t i = 1; i < view.size_bytes / (int64_t)sizeof(int64_t); i++) {
+-    if (view.data.as_int64[i] < view.data.as_int64[i - 1]) {
++    if (ArrowBufferViewGetInt64Unsafe(&view, i) <
++        ArrowBufferViewGetInt64Unsafe(&view, i - 1)) {
+       ArrowErrorSet(error, "[%" PRId64 "] Expected element size >= 0", i);
+       return EINVAL;
+     }
+@@ -1547,14 +1557,14 @@ static int ArrowArrayViewValidateFull(struct ArrowArrayView* array_view,
+         }
+         if (array_view->layout.element_size_bits[i] == 32) {
+           struct ArrowBufferView sliced_offsets;
+-          sliced_offsets.data.as_int32 =
+-              array_view->buffer_views[i].data.as_int32 + array_view->offset;
++          sliced_offsets.data.as_uint8 = array_view->buffer_views[i].data.as_uint8 +
++                                         array_view->offset * sizeof(int32_t);
+           sliced_offsets.size_bytes = (array_view->length + 1) * sizeof(int32_t);
+           NANOARROW_RETURN_NOT_OK(ArrowAssertIncreasingInt32(sliced_offsets, error));
+         } else {
+           struct ArrowBufferView sliced_offsets;
+-          sliced_offsets.data.as_int64 =
+-              array_view->buffer_views[i].data.as_int64 + array_view->offset;
++          sliced_offsets.data.as_uint8 = array_view->buffer_views[i].data.as_uint8 +
++                                         array_view->offset * sizeof(int64_t);
+           sliced_offsets.size_bytes = (array_view->length + 1) * sizeof(int64_t);
+           NANOARROW_RETURN_NOT_OK(ArrowAssertIncreasingInt64(sliced_offsets, error));
+         }
+diff --git a/src/nanoarrow/common/inline_types.h b/src/nanoarrow/common/inline_types.h
+index 9c2033f..1c1cd0b 100644
+--- a/src/nanoarrow/common/inline_types.h
++++ b/src/nanoarrow/common/inline_types.h
+@@ -714,6 +714,20 @@ struct ArrowBufferView {
+   int64_t size_bytes;
+ };
+ 
++static inline int32_t ArrowBufferViewGetInt32Unsafe(const struct ArrowBufferView* view,
++                                                    int64_t i) {
++  int32_t value;
++  memcpy(&value, view->data.as_uint8 + i * sizeof(int32_t), sizeof(value));
++  return value;
++}
++
++static inline int64_t ArrowBufferViewGetInt64Unsafe(const struct ArrowBufferView* view,
++                                                    int64_t i) {
++  int64_t value;
++  memcpy(&value, view->data.as_uint8 + i * sizeof(int64_t), sizeof(value));
++  return value;
++}
++
+ /// \brief Array buffer allocation and deallocation
+ /// \ingroup nanoarrow-buffer
+ ///

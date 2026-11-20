@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Athena extension for DuckDB maintainers <noreply@amazon.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH 10/16] validate dense union offsets in unaligned buffers
+ safely
+
+Origin: local change; candidate for an upstream pull request
+
+Full validation read each dense union offset through the typed int32
+pointer of ArrowArrayViewUnionChildOffset, which is undefined behavior for
+an unaligned offsets buffer. The read goes through the
+ArrowBufferViewGetInt32Unsafe helper of pull request #946, as the offset
+buffers, run ends, list view offsets and dictionary indices already do.
+---
+ src/nanoarrow/common/array.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/nanoarrow/common/array.c b/src/nanoarrow/common/array.c
+index e0031a7..6ad15f1 100644
+--- a/src/nanoarrow/common/array.c
++++ b/src/nanoarrow/common/array.c
+@@ -1680,7 +1680,8 @@ static int ArrowArrayViewValidateFull(struct ArrowArrayView* array_view,
+     // Check that offsets refer to child elements that actually exist
+     for (int64_t i = 0; i < array_view->length; i++) {
+       int8_t child_id = ArrowArrayViewUnionChildIndex(array_view, i);
+-      int64_t offset = ArrowArrayViewUnionChildOffset(array_view, i);
++      int64_t offset = ArrowBufferViewGetInt32Unsafe(&array_view->buffer_views[1],
++                                                     array_view->offset + i);
+       int64_t child_length = array_view->children[child_id]->length;
+       if (offset < 0 || offset > child_length) {
+         ArrowErrorSet(error,

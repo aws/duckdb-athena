@@ -1,0 +1,70 @@
+Apache Arrow nanoarrow
+
+Repository: https://github.com/apache/arrow-nanoarrow
+Tag: apache-arrow-nanoarrow-0.9.0
+Commit: 9fad80292360d0f3978264c11ba865ccc94020d8
+
+The Commit is the commit the annotated tag points to (git rev-parse <tag>^{commit}).
+
+Files: what fed_nanoarrow_copy_tree in cmake/vendor_nanoarrow.cmake copies from the tag
+(FED_NANOARROW_HEADERS there; FED_NANOARROW_SOURCES and FED_FLATCC_RUNTIME_SOURCES in
+cmake/nanoarrow.cmake), plus src/nanoarrow/nanoarrow_config.h generated from the tag's
+nanoarrow_config.h.in. Apart from that generated header and the files the patches touch,
+every file is a byte copy of the tag.
+
+Patches, applied in this order to the files of the tag with git apply or git am; each is a
+git format-patch mail whose body opens with the origin (an upstream pull request, or a
+local change), and the last one adds the modification notices the vendored files carry:
+patches/0001-ipc-null-safe-metadata-key-and-value-read-pr924.patch
+patches/0002-validate-unaligned-offset-buffers-safely-pr946.patch
+patches/0003-ipc-default-dictionary-index-type-to-int32-pr957.patch
+patches/0004-ipc-missing-flatbuffer-tables-and-dictionary-flags-pr960.patch
+patches/0005-ipc-reject-message-sizes-that-overflow-the-header-pr984.patch
+patches/0006-reject-lengths-whose-buffer-sizes-overflow-pr988.patch
+patches/0007-validate-run-ends-list-views-and-indices-unaligned-pr990.patch
+patches/0008-bound-list-view-elements-without-overflow-pr1005.patch
+patches/0009-allocation-failure-and-error-path-fixes.patch
+patches/0010-validate-dense-union-offsets-unaligned.patch
+patches/0011-ipc-body-bounds-compression-method-and-header-checks.patch
+patches/0012-ipc-decode-view-arrays.patch
+patches/0013-ipc-decompression-budget-and-zstd-frame-check.patch
+patches/0014-ipc-footer-size-bound-pr1014.patch
+patches/0015-ipc-decoder-error-reporting-and-reset-fixes.patch
+patches/0016-vendored-copy-notices.patch
+
+A backport or port patch takes its pull request's changes to the vendored library sources
+only; upstream tests are not carried, and any other deviation is declared in the header.
+The local patches were absent from upstream main at ee22361 (fetched 2026-11-15) except
+where a header says otherwise; main carries further validation fixes after the tag (#987
+and #1003 among them) that this series does not take, a question for the next bump. The
+listed files of the tag, the generated header and the series are this directory, byte for
+byte.
+
+Sync: cmake [-DSOURCE=<checkout of the tag>] [-DCHECK=ON] -P cmake/vendor_nanoarrow.cmake
+rebuilds this directory from the tag and the patches in a fresh nanoarrow-vendor-*
+directory under the system temporary directory (TMPDIR, TEMP or /tmp), removed again when
+the run succeeds; without SOURCE it clones the tag there first (the shallow clone prints
+that the tag "is not a commit"; that is git peeling the annotated tag, and the commit
+check that follows is the gate). A git source must be at the commit above with nothing
+changed, untracked or ignored under the copied paths; any source must carry the tag's
+version in its CMakeLists.txt; a patches/ directory that differs from the list above is
+refused. Without CHECK the rebuilt files then replace the ones here; with CHECK the
+rebuilt directory is compared with this one instead and any difference fails.
+
+Moving the tag: change Tag and Commit above, the nanoarrow version named in
+THIRD-PARTY-LICENSES and README.md, and the patch list above. Compare the new tag's
+src/nanoarrow/CMakeLists.txt with the three file lists: the sync fails on a file the tag
+dropped but says nothing about a file it added. Delete each backport patch whose pull
+request the new tag carries: its Origin line names the commit, and `git merge-base
+--is-ancestor <commit> <new tag>` decides, not presence on main, because releases are cut
+on maint branches; patch 0014 names the head of an open pull request instead, and upstream
+squash merges, so `git log <new tag> --grep='#1014'` decides for it. Re-check each local
+patch against the new upstream head and drop any hunk the tag now carries (patch 0012
+names one against #1003). Replay the remaining patches onto the new tag in a scratch
+directory with git apply (--reject shows the failing hunks), fix them by hand, write each
+one's diff back under its header (the stat block under --- is informational), renumber the
+files and the [PATCH n/N] subjects if a patch dropped, refresh the upstream head named
+above, and update the version in the notices patch, which may then point the first lines
+at this file directly and give all five files the Modifications Copyright line decoder.c
+carries, since the vendored bytes change anyway. Finally run the sync command without
+CHECK and again with CHECK.

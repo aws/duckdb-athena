@@ -1,0 +1,253 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Athena extension for DuckDB maintainers <noreply@amazon.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH 13/16] ipc: bound the decompressed bytes of one decode call
+ and check zstd frame sizes
+
+Origin: local change; candidate for an upstream pull request
+
+Each compressed buffer declares its decompressed size, and the decoder
+allocated it unchecked. ArrowIpcDecoderSetMaxDecompressedBytes sets the most
+bytes one decode call may produce (default 1 GiB); a buffer whose declared
+size would take the running total past the limit is refused before any
+allocation, and the limit is handed to the nested dictionary decoder. An
+empty compressed buffer must declare a decompressed size of 0 and is
+materialized empty without calling the codec. When built with
+NANOARROW_IPC_WITH_ZSTD and zstd.h defines ZSTD_CONTENTSIZE_UNKNOWN, a
+buffer that is not a zstd frame or whose first frame declares a different
+content size is refused.
+---
+ src/nanoarrow/ipc/decoder.c   | 88 ++++++++++++++++++++++++++++++++---
+ src/nanoarrow/nanoarrow_ipc.h | 15 ++++++
+ 2 files changed, 96 insertions(+), 7 deletions(-)
+
+diff --git a/src/nanoarrow/ipc/decoder.c b/src/nanoarrow/ipc/decoder.c
+index 77883ea..d084353 100644
+--- a/src/nanoarrow/ipc/decoder.c
++++ b/src/nanoarrow/ipc/decoder.c
+@@ -25,6 +25,10 @@
+ #include "nanoarrow/nanoarrow.h"
+ #include "nanoarrow/nanoarrow_ipc.h"
+ 
++#if defined(NANOARROW_IPC_WITH_ZSTD)
++#include <zstd.h>
++#endif
++
+ // ENODATA is an XSI extension and is not defined by all libcs (e.g., older
+ // Windows/MinGW toolchains used by R 3.6, FreeBSD, and OpenBSD).
+ #if !defined(ENODATA)
+@@ -34,6 +38,7 @@
+ #define NANOARROW_IPC_MAGIC "ARROW1"
+ 
+ #define NANOARROW_IPC_NO_DICTIONARY_ID INT64_MIN
++#define NANOARROW_IPC_DEFAULT_MAX_DECOMPRESSED_BYTES (INT64_C(1) << 30)
+ 
+ #define ns(x) FLATBUFFERS_WRAP_NAMESPACE(org_apache_arrow_flatbuf, x)
+ 
+@@ -88,6 +93,7 @@ struct ArrowIpcDecoderPrivate {
+   struct ArrowIpcFooter footer;
+   // Decompressor for compression support
+   struct ArrowIpcDecompressor decompressor;
++  int64_t max_decompressed_bytes;
+ };
+ 
+ ArrowErrorCode ArrowIpcCheckRuntime(struct ArrowError* error) {
+@@ -572,6 +578,7 @@ ArrowErrorCode ArrowIpcDecoderInit(struct ArrowIpcDecoder* decoder) {
+ 
+   memset(private_data, 0, sizeof(struct ArrowIpcDecoderPrivate));
+   private_data->system_endianness = ArrowIpcSystemEndianness();
++  private_data->max_decompressed_bytes = NANOARROW_IPC_DEFAULT_MAX_DECOMPRESSED_BYTES;
+   ArrowIpcFooterInit(&private_data->footer);
+   decoder->private_data = private_data;
+   return NANOARROW_OK;
+@@ -600,6 +607,18 @@ ArrowErrorCode ArrowIpcDecoderSetDecompressor(struct ArrowIpcDecoder* decoder,
+   return NANOARROW_OK;
+ }
+ 
++ArrowErrorCode ArrowIpcDecoderSetMaxDecompressedBytes(struct ArrowIpcDecoder* decoder,
++                                                      int64_t max_bytes) {
++  if (max_bytes < 0) {
++    return EINVAL;
++  }
++
++  struct ArrowIpcDecoderPrivate* private_data =
++      (struct ArrowIpcDecoderPrivate*)decoder->private_data;
++  private_data->max_decompressed_bytes = max_bytes;
++  return NANOARROW_OK;
++}
++
+ void ArrowIpcDecoderReset(struct ArrowIpcDecoder* decoder) {
+   struct ArrowIpcDecoderPrivate* private_data =
+       (struct ArrowIpcDecoderPrivate*)decoder->private_data;
+@@ -2070,6 +2089,9 @@ struct ArrowIpcBufferFactory {
+   /// the actual available length as opposed to the theoretical length).
+   int64_t buffer_length;
+ 
++  int64_t max_decompressed_bytes;
++  int64_t decompressed_bytes;
++
+   /// \brief User-defined private data to be used in the callback.
+   ///
+   /// Usually this would be a description of where the body has been read into memory or
+@@ -2078,9 +2100,9 @@ struct ArrowIpcBufferFactory {
+ };
+ 
+ static ArrowErrorCode ArrowIpcDecompressBufferFromView(
+-    struct ArrowIpcDecompressor* decompressor,
+-    enum ArrowIpcCompressionType compression_type, struct ArrowBufferView src,
+-    struct ArrowBuffer* dst, int* needs_decompression, struct ArrowError* error) {
++    struct ArrowIpcBufferFactory* factory, enum ArrowIpcCompressionType compression_type,
++    struct ArrowBufferView src, struct ArrowBuffer* dst, int* needs_decompression,
++    struct ArrowError* error) {
+   if (src.size_bytes < (int64_t)sizeof(int64_t)) {
+     ArrowErrorSet(
+         error,
+@@ -2109,15 +2131,60 @@ static ArrowErrorCode ArrowIpcDecompressBufferFromView(
+     return EINVAL;
+   }
+ 
++  if (uncompressed_size > factory->max_decompressed_bytes - factory->decompressed_bytes) {
++    ArrowErrorSet(error,
++                  "Decompressed buffer of %" PRId64
++                  " bytes would exceed the decoder limit of %" PRId64 " bytes",
++                  uncompressed_size, factory->max_decompressed_bytes);
++    return EINVAL;
++  }
++  factory->decompressed_bytes += uncompressed_size;
++
+   // Prepare the source and destination
+   src.data.as_uint8 += sizeof(int64_t);
+   src.size_bytes -= sizeof(int64_t);
++
++  if (src.size_bytes == 0 && uncompressed_size != 0) {
++    ArrowErrorSet(error,
++                  "Expected decompressed size of 0 bytes for an empty compressed buffer "
++                  "but found %" PRId64,
++                  uncompressed_size);
++    return EINVAL;
++  }
++
++  if (src.size_bytes == 0) {
++    NANOARROW_RETURN_NOT_OK(ArrowBufferResize(dst, 0, 0));
++    *needs_decompression = 1;
++    return NANOARROW_OK;
++  }
++
++#if defined(NANOARROW_IPC_WITH_ZSTD) && defined(ZSTD_CONTENTSIZE_UNKNOWN)
++  if (compression_type == NANOARROW_IPC_COMPRESSION_TYPE_ZSTD && src.size_bytes > 0) {
++    unsigned long long frame_size =
++        ZSTD_getFrameContentSize(src.data.data, (size_t)src.size_bytes);
++    if (frame_size == ZSTD_CONTENTSIZE_ERROR) {
++      ArrowErrorSet(error, "Compressed buffer with %" PRId64 " bytes is not a ZSTD frame",
++                    src.size_bytes);
++      return EINVAL;
++    }
++
++    if (frame_size != ZSTD_CONTENTSIZE_UNKNOWN &&
++        frame_size != (unsigned long long)uncompressed_size) {
++      ArrowErrorSet(error,
++                    "Expected decompressed size of %" PRId64
++                    " bytes but ZSTD frame declares %llu bytes",
++                    uncompressed_size, frame_size);
++      return EINVAL;
++    }
++  }
++#endif
++
+   NANOARROW_RETURN_NOT_OK(ArrowBufferResize(dst, uncompressed_size, 0));
+ 
+   // Add the task to the decompressor (this may execute synchronously for some
+   // decompressors)
+-  NANOARROW_RETURN_NOT_OK(decompressor->decompress_add(
+-      decompressor, compression_type, src, dst->data, uncompressed_size, error));
++  NANOARROW_RETURN_NOT_OK(factory->decompressor->decompress_add(
++      factory->decompressor, compression_type, src, dst->data, uncompressed_size, error));
+ 
+   // Pass on that we handled the decompression
+   *needs_decompression = 1;
+@@ -2139,7 +2206,7 @@ static ArrowErrorCode ArrowIpcMakeBufferFromView(struct ArrowIpcBufferFactory* f
+   int uncompressed_data_offset = 0;
+   if (src->codec != NANOARROW_IPC_COMPRESSION_TYPE_NONE) {
+     NANOARROW_RETURN_NOT_OK(ArrowIpcDecompressBufferFromView(
+-        factory->decompressor, src->codec, src_view, dst, &needs_decompression, error));
++        factory, src->codec, src_view, dst, &needs_decompression, error));
+     uncompressed_data_offset += sizeof(int64_t);
+   }
+ 
+@@ -2160,6 +2227,8 @@ static struct ArrowIpcBufferFactory ArrowIpcBufferFactoryFromView(
+   struct ArrowIpcBufferFactory out;
+   out.make_buffer = &ArrowIpcMakeBufferFromView;
+   out.decompressor = NULL;
++  out.max_decompressed_bytes = 0;
++  out.decompressed_bytes = 0;
+   out.buffer_length = buffer_view->size_bytes;
+   out.private_data = buffer_view;
+   return out;
+@@ -2179,7 +2248,7 @@ static ArrowErrorCode ArrowIpcMakeBufferFromShared(struct ArrowIpcBufferFactory*
+     src_view.data.as_uint8 = shared->data + src->body_offset_bytes;
+     src_view.size_bytes = src->buffer_length_bytes;
+     NANOARROW_RETURN_NOT_OK(ArrowIpcDecompressBufferFromView(
+-        factory->decompressor, src->codec, src_view, dst, &needs_decompression, error));
++        factory, src->codec, src_view, dst, &needs_decompression, error));
+     uncompressed_data_offset += sizeof(int64_t);
+   }
+ 
+@@ -2200,6 +2269,8 @@ static struct ArrowIpcBufferFactory ArrowIpcBufferFactoryFromShared(
+   struct ArrowIpcBufferFactory out;
+   out.make_buffer = &ArrowIpcMakeBufferFromShared;
+   out.decompressor = NULL;
++  out.max_decompressed_bytes = 0;
++  out.decompressed_bytes = 0;
+   out.buffer_length = shared->size_bytes;
+   out.private_data = shared;
+   return out;
+@@ -2676,6 +2747,7 @@ static ArrowErrorCode ArrowIpcDecoderDecodeArrayViewInternal(
+   if (setter.src.codec != NANOARROW_IPC_COMPRESSION_TYPE_NONE) {
+     NANOARROW_RETURN_NOT_OK(ArrowIpcDecoderInitDecompressor(private_data));
+     setter.factory.decompressor = &private_data->decompressor;
++    setter.factory.max_decompressed_bytes = private_data->max_decompressed_bytes;
+   }
+ 
+   // The flatbuffers FieldNode doesn't count the root struct so we have to loop over the
+@@ -2851,6 +2923,8 @@ static ArrowErrorCode ArrowIpcDecoderDecodeDictionaryInternal(
+   dictionary->decoder.metadata_version = decoder->metadata_version;
+   // Transfer the endianness setting so that buffers are byte-swapped if needed
+   dictionary_decoder_private_data->endianness = private_data->endianness;
++  dictionary_decoder_private_data->max_decompressed_bytes =
++      private_data->max_decompressed_bytes;
+   NANOARROW_RETURN_NOT_OK(
+       ArrowIpcDecoderDecodeRecordBatchHeader(&dictionary->decoder, record_batch, error));
+   dictionary_decoder_private_data->last_message = record_batch;
+diff --git a/src/nanoarrow/nanoarrow_ipc.h b/src/nanoarrow/nanoarrow_ipc.h
+index 7232773..7cc8c7f 100644
+--- a/src/nanoarrow/nanoarrow_ipc.h
++++ b/src/nanoarrow/nanoarrow_ipc.h
+@@ -66,6 +66,8 @@
+   NANOARROW_SYMBOL(NANOARROW_NAMESPACE, ArrowIpcDecoderSetSchemaWithDictionaries)
+ #define ArrowIpcDecoderSetEndianness \
+   NANOARROW_SYMBOL(NANOARROW_NAMESPACE, ArrowIpcDecoderSetEndianness)
++#define ArrowIpcDecoderSetMaxDecompressedBytes \
++  NANOARROW_SYMBOL(NANOARROW_NAMESPACE, ArrowIpcDecoderSetMaxDecompressedBytes)
+ #define ArrowIpcDecoderPeekFooter \
+   NANOARROW_SYMBOL(NANOARROW_NAMESPACE, ArrowIpcDecoderPeekFooter)
+ #define ArrowIpcDecoderVerifyFooter \
+@@ -580,6 +582,19 @@ NANOARROW_DLL ArrowErrorCode ArrowIpcDecoderSetSchemaWithDictionaries(
+ NANOARROW_DLL ArrowErrorCode ArrowIpcDecoderSetEndianness(
+     struct ArrowIpcDecoder* decoder, enum ArrowIpcEndianness endianness);
+ 
++/// \brief Set the most decompressed bytes one decode call may produce
++///
++/// Each compressed buffer declares its decompressed size in the message body. A
++/// buffer whose declared size would take the running total of the current decode
++/// call past this limit is refused with EINVAL before any allocation; decoding a
++/// whole batch (field index -1) therefore bounds the message. The default is
++/// 1 GiB (1073741824 bytes); a limit of 0 refuses every compressed buffer that
++/// declares a nonzero decompressed size.
++///
++/// Returns NANOARROW_OK on success or EINVAL for a negative limit.
++NANOARROW_DLL ArrowErrorCode ArrowIpcDecoderSetMaxDecompressedBytes(
++    struct ArrowIpcDecoder* decoder, int64_t max_bytes);
++
+ /// \brief Decode an ArrowArrayView with dictionary decoding support
+ ///
+ /// After a successful call to ArrowIpcDecoderDecodeHeader(), deserialize the content

@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Athena extension for DuckDB maintainers <noreply@amazon.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH 01/16] ipc: treat an absent metadata key or value as empty and
+ keep a value past an embedded NUL
+
+Origin: backport of https://github.com/apache/arrow-nanoarrow/pull/924,
+  commit 3f824063f59848e05692ab520de8ab4d9ebb1880, reduced to the
+  decoder's KeyValue read and adapted to the 0.9.0 loop (assignments to
+  the existing key and value views instead of the pull request's
+  visitor); the custom_metadata API the pull request adds is not taken
+
+The decoder read each KeyValue key and value with strlen(), so an absent
+string dereferenced NULL and a value with an embedded NUL was truncated.
+The read now treats an absent key or value as an empty string and takes the
+length the flatbuffer records.
+---
+ src/nanoarrow/ipc/decoder.c | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/src/nanoarrow/ipc/decoder.c b/src/nanoarrow/ipc/decoder.c
+index c9687f0..08eba15 100644
+--- a/src/nanoarrow/ipc/decoder.c
++++ b/src/nanoarrow/ipc/decoder.c
+@@ -670,10 +670,12 @@ static int ArrowIpcDecoderSetMetadata(struct ArrowSchema* schema,
+   for (int64_t i = 0; i < n_pairs; i++) {
+     kv = ns(KeyValue_vec_at(kv_vec, i));
+ 
+-    key.data = ns(KeyValue_key(kv));
+-    key.size_bytes = strlen(key.data);
+-    value.data = ns(KeyValue_value(kv));
+-    value.size_bytes = strlen(value.data);
++    flatbuffers_string_t kv_key = ns(KeyValue_key(kv));
++    flatbuffers_string_t kv_value = ns(KeyValue_value(kv));
++    key.data = kv_key ? kv_key : "";
++    key.size_bytes = (int64_t)flatbuffers_string_len(kv_key);
++    value.data = kv_value ? kv_value : "";
++    value.size_bytes = (int64_t)flatbuffers_string_len(kv_value);
+ 
+     result = ArrowMetadataBuilderAppend(&buf, key, value);
+     if (result != NANOARROW_OK) {

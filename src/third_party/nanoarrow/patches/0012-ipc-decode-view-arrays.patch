@@ -1,0 +1,360 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Athena extension for DuckDB maintainers <noreply@amazon.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH 12/16] ipc: decode BinaryView, Utf8View, ListView and
+ LargeListView arrays
+
+Origin: local change; candidate for an upstream pull request; the list
+  view size-buffer count in minimal validation overlaps
+  https://github.com/apache/arrow-nanoarrow/pull/1003 (commit
+  f7eb0c1b946f9d590b014c6f6f636984f4eda88e), which upstream main carries
+  in a different shape, so that hunk needs reconciling when the tag
+  moves
+
+The schema decoder maps the four view types. The RecordBatch header decoder
+reads the per-field variadic buffer counts, bounds them and derives each
+field's buffer offset from the layout, replacing the fixed count plus the
+pre-V5 union buffer. Array decoding adds the variadic buffers to the output
+array, keeps borrowed or shared buffer ownership, records the variadic
+buffer sizes and byte-swaps view structs for opposite-endian data.
+Minimal validation checks the variadic buffer table and bounds the view
+buffer sizes; full validation checks each view reference, its prefix and
+the list view sizes. ArrowArrayAddVariadicBuffers rejects a negative or
+overflowing count and keeps the array consistent when a reallocation fails.
+---
+ src/nanoarrow/common/array.c        |  78 +++++++++++++++++-
+ src/nanoarrow/common/inline_array.h |  23 ++++--
+ src/nanoarrow/ipc/decoder.c         | 122 +++++++++++++++++++++++++---
+ 3 files changed, 203 insertions(+), 20 deletions(-)
+
+diff --git a/src/nanoarrow/common/array.c b/src/nanoarrow/common/array.c
+index 6ad15f1..9a1b985 100644
+--- a/src/nanoarrow/common/array.c
++++ b/src/nanoarrow/common/array.c
+@@ -1048,9 +1048,45 @@ static int ArrowArrayViewValidateMinimal(struct ArrowArrayView* array_view,
+   // unknown, assign the buffer size; otherwise, validate it.
+   int64_t offset_plus_length = array_view->offset + array_view->length;
+ 
+-  // Only loop over the first two buffers because the size of the third buffer
+-  // is always data dependent for all current Arrow types.
+-  for (int i = 0; i < 2; i++) {
++  int n_fixed_buffers = 2;
++  int64_t view_element_size = 0;
++  switch (array_view->storage_type) {
++    case NANOARROW_TYPE_LIST_VIEW:
++      n_fixed_buffers = 3;
++      view_element_size = 4;
++      break;
++    case NANOARROW_TYPE_LARGE_LIST_VIEW:
++      n_fixed_buffers = 3;
++      view_element_size = 8;
++      break;
++    case NANOARROW_TYPE_BINARY_VIEW:
++    case NANOARROW_TYPE_STRING_VIEW:
++      view_element_size = 16;
++      if (array_view->n_variadic_buffers < 0 ||
++          (array_view->n_variadic_buffers > 0 &&
++           (array_view->variadic_buffers == NULL ||
++            array_view->variadic_buffer_sizes == NULL))) {
++        ArrowErrorSet(error, "Invalid variadic buffers");
++        return EINVAL;
++      }
++      for (int32_t i = 0; i < array_view->n_variadic_buffers; i++) {
++        if (array_view->variadic_buffer_sizes[i] < 0 ||
++            (array_view->variadic_buffer_sizes[i] > 0 &&
++             array_view->variadic_buffers[i] == NULL)) {
++          ArrowErrorSet(error, "Invalid variadic buffer at index %" PRId32, i);
++          return EINVAL;
++        }
++      }
++      break;
++    default:
++      break;
++  }
++  if (view_element_size > 0 &&
++      offset_plus_length > (INT64_MAX - 7) / (view_element_size * 8)) {
++    ArrowErrorSet(error, "View buffer size exceeds supported range");
++    return EINVAL;
++  }
++  for (int i = 0; i < n_fixed_buffers; i++) {
+     // Ensure that the buffer sizes calculated below fit within an int64 (the largest
+     // is the element size in bits times offset + length + 1, rounded up to bytes)
+     int64_t element_size_bits = array_view->layout.element_size_bits[i];
+@@ -1756,6 +1792,42 @@ static int ArrowArrayViewValidateFull(struct ArrowArrayView* array_view,
+     }
+   }
+ 
++  if (array_view->storage_type == NANOARROW_TYPE_BINARY_VIEW ||
++      array_view->storage_type == NANOARROW_TYPE_STRING_VIEW) {
++    for (int64_t i = 0; i < array_view->length; i++) {
++      if (ArrowArrayViewIsNull(array_view, i)) {
++        continue;
++      }
++      union ArrowBinaryView view;
++      memcpy(&view, array_view->buffer_views[1].data.as_uint8 +
++                        (array_view->offset + i) * sizeof(view),
++             sizeof(view));
++      if (view.inlined.size < 0) {
++        ArrowErrorSet(error, "Negative view size at index %" PRId64, i);
++        return EINVAL;
++      }
++      if (view.inlined.size <= NANOARROW_BINARY_VIEW_INLINE_SIZE) {
++        continue;
++      }
++      int32_t index = view.ref.buffer_index;
++      if (index < 0 || index >= array_view->n_variadic_buffers ||
++          view.ref.offset < 0 ||
++          view.ref.offset > array_view->variadic_buffer_sizes[index] ||
++          view.ref.size >
++              array_view->variadic_buffer_sizes[index] - view.ref.offset) {
++        ArrowErrorSet(error, "View reference exceeds variadic buffer at index %" PRId64,
++                      i);
++        return EINVAL;
++      }
++      const uint8_t* data = (const uint8_t*)array_view->variadic_buffers[index];
++      if (memcmp(view.ref.prefix, data + view.ref.offset,
++                 NANOARROW_BINARY_VIEW_PREFIX_SIZE) != 0) {
++        ArrowErrorSet(error, "View prefix does not match data at index %" PRId64, i);
++        return EINVAL;
++      }
++    }
++  }
++
+   // Recurse for children
+   for (int64_t i = 0; i < array_view->n_children; i++) {
+     NANOARROW_RETURN_NOT_OK(ArrowArrayViewValidateFull(array_view->children[i], error));
+diff --git a/src/nanoarrow/common/inline_array.h b/src/nanoarrow/common/inline_array.h
+index 885276b..b3af313 100644
+--- a/src/nanoarrow/common/inline_array.h
++++ b/src/nanoarrow/common/inline_array.h
+@@ -546,23 +546,36 @@ static inline int32_t ArrowArrayVariadicBufferCount(struct ArrowArray* array) {
+ static inline ArrowErrorCode ArrowArrayAddVariadicBuffers(struct ArrowArray* array,
+                                                           int32_t n_buffers) {
+   const int32_t n_current_bufs = ArrowArrayVariadicBufferCount(array);
++  if (n_buffers < 0 || n_current_bufs > INT32_MAX - 3 - n_buffers) {
++    return EINVAL;
++  }
++  if (n_buffers == 0) {
++    return NANOARROW_OK;
++  }
+   const int32_t nvariadic_bufs_needed = n_current_bufs + n_buffers;
+ 
+   struct ArrowArrayPrivateData* private_data =
+       (struct ArrowArrayPrivateData*)array->private_data;
+ 
+-  private_data->variadic_buffers = (struct ArrowBuffer*)ArrowRealloc(
++  const void** buffer_data = (const void**)ArrowRealloc(
++      private_data->buffer_data,
++      ((int64_t)nvariadic_bufs_needed + NANOARROW_BINARY_VIEW_FIXED_BUFFERS + 1) *
++          sizeof(void*));
++  if (buffer_data == NULL) {
++    return ENOMEM;
++  }
++  private_data->buffer_data = buffer_data;
++  array->buffers = buffer_data;
++  struct ArrowBuffer* variadic_buffers = (struct ArrowBuffer*)ArrowRealloc(
+       private_data->variadic_buffers, sizeof(struct ArrowBuffer) * nvariadic_bufs_needed);
+-  if (private_data->variadic_buffers == NULL) {
++  if (variadic_buffers == NULL) {
+     return ENOMEM;
+   }
+ 
++  private_data->variadic_buffers = variadic_buffers;
+   private_data->n_variadic_buffers = nvariadic_bufs_needed;
+   array->n_buffers = NANOARROW_BINARY_VIEW_FIXED_BUFFERS + 1 + nvariadic_bufs_needed;
+ 
+-  private_data->buffer_data = (const void**)ArrowRealloc(
+-      private_data->buffer_data, array->n_buffers * sizeof(void*));
+-
+   for (int32_t i = n_current_bufs; i < nvariadic_bufs_needed; i++) {
+     ArrowBufferInit(&private_data->variadic_buffers[i]);
+     private_data->buffer_data[NANOARROW_BINARY_VIEW_FIXED_BUFFERS + i] = NULL;
+diff --git a/src/nanoarrow/ipc/decoder.c b/src/nanoarrow/ipc/decoder.c
+index aea2068..77883ea 100644
+--- a/src/nanoarrow/ipc/decoder.c
++++ b/src/nanoarrow/ipc/decoder.c
+@@ -49,6 +49,7 @@ struct ArrowIpcField {
+   struct ArrowArray* array;
+   // The cumulative number of buffers preceding this node.
+   int64_t buffer_offset;
++  int32_t n_variadic_buffers;
+   // Dictionary identifier (or NANOARROW_IPC_NO_DICTIONARY_ID if this is not a
+   // dictionary-encoded field)
+   int64_t dictionary_id;
+@@ -1127,15 +1128,13 @@ static int ArrowIpcDecoderSetType(struct ArrowSchema* schema, ns(Field_table_t)
+     case ns(Type_FixedSizeBinary):
+       return ArrowIpcDecoderSetTypeFixedSizeBinary(schema, type, error);
+     case ns(Type_BinaryView):
+-      ArrowErrorSet(error, "BinaryView not yet supported in IPC reader");
+-      return ENOTSUP;
++      return ArrowIpcDecoderSetTypeSimple(schema, NANOARROW_TYPE_BINARY_VIEW, error);
+     case ns(Type_Utf8):
+       return ArrowIpcDecoderSetTypeSimple(schema, NANOARROW_TYPE_STRING, error);
+     case ns(Type_LargeUtf8):
+       return ArrowIpcDecoderSetTypeSimple(schema, NANOARROW_TYPE_LARGE_STRING, error);
+     case ns(Type_Utf8View):
+-      ArrowErrorSet(error, "Utf8View not yet supported in IPC reader");
+-      return ENOTSUP;
++      return ArrowIpcDecoderSetTypeSimple(schema, NANOARROW_TYPE_STRING_VIEW, error);
+     case ns(Type_Date):
+       return ArrowIpcDecoderSetTypeDate(schema, type, error);
+     case ns(Type_Time):
+@@ -1155,9 +1154,9 @@ static int ArrowIpcDecoderSetType(struct ArrowSchema* schema, ns(Field_table_t)
+     case ns(Type_FixedSizeList):
+       return ArrowIpcDecoderSetTypeFixedSizeList(schema, type, error);
+     case ns(Type_ListView):
++      return ArrowIpcDecoderSetTypeSimpleNested(schema, "+vl", error);
+     case ns(Type_LargeListView):
+-      ArrowErrorSet(error, "ListView/LargeListView not yet supported in IPC reader");
+-      return ENOTSUP;
++      return ArrowIpcDecoderSetTypeSimpleNested(schema, "+vL", error);
+     case ns(Type_Map):
+       return ArrowIpcDecoderSetTypeMap(schema, type, error);
+     case ns(Type_Union):
+@@ -1403,11 +1402,41 @@ static int ArrowIpcDecoderDecodeRecordBatchHeader(struct ArrowIpcDecoder* decode
+     return EINVAL;
+   }
+ 
+-  int64_t n_expected_buffers = private_data->n_buffers;
+-  if (decoder->metadata_version < NANOARROW_IPC_METADATA_VERSION_V5) {
+-    // Unions had null buffers before arrow 1.0, so expect one extra buffer per union
+-    // field
+-    n_expected_buffers += private_data->n_union_fields;
++  flatbuffers_int64_vec_t variadic_counts = ns(RecordBatch_variadicBufferCounts(batch));
++  size_t n_variadic_counts = flatbuffers_int64_vec_len(variadic_counts);
++  size_t variadic_i = 0;
++  int64_t n_expected_buffers = 0;
++  for (int64_t i = 0; i < private_data->n_fields; i++) {
++    struct ArrowIpcField* field = private_data->fields + i;
++    struct ArrowArrayView* view = field->array_view;
++    field->buffer_offset = n_expected_buffers;
++    field->n_variadic_buffers = 0;
++    for (int j = 0; j < NANOARROW_MAX_FIXED_BUFFERS; j++) {
++      n_expected_buffers += view->layout.buffer_type[j] != NANOARROW_BUFFER_TYPE_NONE;
++    }
++    if (view->storage_type == NANOARROW_TYPE_BINARY_VIEW ||
++        view->storage_type == NANOARROW_TYPE_STRING_VIEW) {
++      if (variadic_i >= n_variadic_counts) {
++        ArrowErrorSet(error, "Missing variadic buffer count for view field");
++        return EINVAL;
++      }
++      int64_t count = flatbuffers_int64_vec_at(variadic_counts, variadic_i++);
++      if (count < 0 || count > INT32_MAX - 3 || count > n_buffers) {
++        ArrowErrorSet(error, "Invalid variadic buffer count: %" PRId64, count);
++        return EINVAL;
++      }
++      field->n_variadic_buffers = (int32_t)count;
++      n_expected_buffers += count;
++    }
++    if (decoder->metadata_version < NANOARROW_IPC_METADATA_VERSION_V5 &&
++        (view->storage_type == NANOARROW_TYPE_SPARSE_UNION ||
++         view->storage_type == NANOARROW_TYPE_DENSE_UNION)) {
++      n_expected_buffers++;
++    }
++  }
++  if (variadic_i != n_variadic_counts) {
++    ArrowErrorSet(error, "Unexpected variadic buffer counts");
++    return EINVAL;
+   }
+ 
+   if ((n_buffers + 1) != n_expected_buffers) {
+@@ -2220,6 +2249,25 @@ static int ArrowIpcDecoderSwapEndian(struct ArrowIpcBufferSource* src,
+   }
+ 
+   switch (src->data_type) {
++    case NANOARROW_TYPE_BINARY_VIEW:
++    case NANOARROW_TYPE_STRING_VIEW: {
++      for (int64_t i = 0; i < dst->size_bytes / 16; i++) {
++        union ArrowBinaryView view;
++        memcpy(&view, out_view->data.as_uint8 + i * 16, sizeof(view));
++        view.inlined.size = (int32_t)bswap32((uint32_t)view.inlined.size);
++        if (view.inlined.size > NANOARROW_BINARY_VIEW_INLINE_SIZE) {
++          view.ref.buffer_index = (int32_t)bswap32((uint32_t)view.ref.buffer_index);
++          view.ref.offset = (int32_t)bswap32((uint32_t)view.ref.offset);
++        }
++        memcpy(dst->data + i * 16, &view, sizeof(view));
++      }
++      const int64_t swapped_bytes = (dst->size_bytes / 16) * 16;
++      if (swapped_bytes < dst->size_bytes) {
++        memmove(dst->data + swapped_bytes, out_view->data.as_uint8 + swapped_bytes,
++                (size_t)(dst->size_bytes - swapped_bytes));
++      }
++      break;
++    }
+     case NANOARROW_TYPE_DECIMAL32: {
+       uint32_t* ptr = (uint32_t*)dst->data;
+       for (int64_t i = 0; i < (dst->size_bytes / 4); i++) {
+@@ -2356,8 +2404,13 @@ static int ArrowIpcDecoderWalkGetArray(struct ArrowArrayView* array_view,
+   out->length = array_view->length;
+   out->null_count = array_view->null_count;
+ 
++  if (array_view->n_variadic_buffers > 0) {
++    NANOARROW_RETURN_NOT_OK(
++        ArrowArrayAddVariadicBuffers(out, array_view->n_variadic_buffers));
++  }
++
+   for (int64_t i = 0; i < array->n_buffers; i++) {
+-    struct ArrowBufferView view = array_view->buffer_views[i];
++    struct ArrowBufferView view = ArrowArrayViewGetBufferView(array_view, i);
+     struct ArrowBuffer* scratch_buffer = ArrowArrayBuffer(array, i);
+     struct ArrowBuffer* buffer_out = ArrowArrayBuffer(out, i);
+ 
+@@ -2449,6 +2502,24 @@ static int ArrowIpcDecoderWalkSetArrayView(struct ArrowIpcDecoder* decoder,
+   array_view->null_count = ns(FieldNode_null_count(field));
+   setter->field_i += 1;
+ 
++  if (array_view->storage_type == NANOARROW_TYPE_BINARY_VIEW ||
++      array_view->storage_type == NANOARROW_TYPE_STRING_VIEW) {
++    if (array->release == NULL ||
++        ArrowArrayVariadicBufferCount(array) != ipc_field->n_variadic_buffers) {
++      if (array->release != NULL) {
++        ArrowArrayRelease(array);
++      }
++      NANOARROW_RETURN_NOT_OK(ArrowArrayInitFromArrayView(array, array_view, error));
++      if (ipc_field->n_variadic_buffers > 0) {
++        NANOARROW_RETURN_NOT_OK(
++            ArrowArrayAddVariadicBuffers(array, ipc_field->n_variadic_buffers));
++      }
++    }
++    array_view->n_variadic_buffers = ipc_field->n_variadic_buffers;
++    array_view->variadic_buffers = array->buffers + NANOARROW_BINARY_VIEW_FIXED_BUFFERS;
++    array_view->variadic_buffer_sizes = NULL;
++  }
++
+   if (array_view->storage_type == NANOARROW_TYPE_SPARSE_UNION ||
+       array_view->storage_type == NANOARROW_TYPE_DENSE_UNION) {
+     if (setter->version < NANOARROW_IPC_METADATA_VERSION_V5) {
+@@ -2494,6 +2565,33 @@ static int ArrowIpcDecoderWalkSetArrayView(struct ArrowIpcDecoder* decoder,
+                                   &array_view->buffer_views[i], buffer_dst, error));
+   }
+ 
++  if (array_view->storage_type == NANOARROW_TYPE_BINARY_VIEW ||
++      array_view->storage_type == NANOARROW_TYPE_STRING_VIEW) {
++    struct ArrowBuffer* sizes = ArrowArrayBuffer(array, array->n_buffers - 1);
++    ArrowBufferReset(sizes);
++    NANOARROW_RETURN_NOT_OK(
++        ArrowBufferResize(sizes, (int64_t)array_view->n_variadic_buffers * 8, 0));
++    array_view->variadic_buffer_sizes = (int64_t*)sizes->data;
++    for (int32_t i = 0; i < array_view->n_variadic_buffers; i++) {
++      ns(Buffer_struct_t) buffer =
++          ns(Buffer_vec_at(setter->buffers, (size_t)setter->buffer_i++));
++      struct ArrowBuffer* buffer_dst = ArrowArrayBuffer(array, i + 2);
++      if (buffer_dst->allocator.private_data != NULL) {
++        ArrowBufferReset(buffer_dst);
++      } else {
++        buffer_dst->size_bytes = 0;
++      }
++      setter->src.data_type = NANOARROW_TYPE_BINARY;
++      setter->src.element_size_bits = 8;
++      struct ArrowBufferView view;
++      NANOARROW_RETURN_NOT_OK(ArrowIpcDecoderMakeBuffer(
++          setter, ns(Buffer_offset(buffer)), ns(Buffer_length(buffer)), &view,
++          buffer_dst, error));
++      array->buffers[i + 2] = view.data.data;
++      ((int64_t*)sizes->data)[i] = view.size_bytes;
++    }
++  }
++
+   for (int64_t i = 0; i < array_view->n_children; i++) {
+     NANOARROW_RETURN_NOT_OK(ArrowIpcDecoderWalkSetArrayView(
+         decoder, setter, array_view->children[i], array->children[i], error));

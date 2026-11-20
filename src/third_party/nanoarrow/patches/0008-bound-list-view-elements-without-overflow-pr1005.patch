@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Athena extension for DuckDB maintainers <noreply@amazon.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH 08/16] bound list view elements without overflowing int64
+
+Origin: backport of https://github.com/apache/arrow-nanoarrow/pull/1005,
+  commit 85517e3723998acf1ac6af31aa869cceb00e8963, adapted: the bound
+  keeps an explicit offset > child_len test
+
+Full validation summed a list view element's offset and size before
+comparing the sum with the child length, so the sum could overflow. The
+check subtracts instead.
+---
+ src/nanoarrow/common/array.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/nanoarrow/common/array.c b/src/nanoarrow/common/array.c
+index 277a779..cad8976 100644
+--- a/src/nanoarrow/common/array.c
++++ b/src/nanoarrow/common/array.c
+@@ -1736,7 +1736,7 @@ static int ArrowArrayViewValidateFull(struct ArrowArrayView* array_view,
+         return EINVAL;
+       }
+ 
+-      if ((offset + size) > child_len) {
++      if (offset > child_len || size > child_len - offset) {
+         ArrowErrorSet(error,
+                       "Offset: %" PRId64 " + size: %" PRId64 " at index: %" PRId64
+                       " exceeds length of child view: %" PRId64,

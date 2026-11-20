@@ -1,0 +1,50 @@
+require httpfs
+
+require aws
+
+require athena
+
+require-env ATHENA_IT
+
+require-env ATHENA_TEST_REGION
+
+require-env ATHENA_TEST_WORKGROUP
+
+statement ok
+CREATE SECRET aws_identity (TYPE aws, PROVIDER credential_chain, REGION '{ATHENA_TEST_REGION}');
+
+statement ok
+SET ca_cert_file = '/nonexistent/private-ca.pem';
+
+statement error
+ATTACH 'athena://{ATHENA_TEST_REGION}/{ATHENA_TEST_WORKGROUP}' AS anchor (TYPE athena);
+----
+<REGEX>:.*ca_cert_file overrides the system trust store.*
+
+statement ok
+RESET ca_cert_file;
+
+statement ok
+SET http_proxy = 'proxy.invalid:8080';
+
+statement error
+ATTACH 'athena://{ATHENA_TEST_REGION}/{ATHENA_TEST_WORKGROUP}' AS route (TYPE athena);
+----
+<REGEX>:.*http_proxy redirects it to a client-chosen proxy.*
+
+statement ok
+RESET http_proxy;
+
+statement ok
+CREATE SECRET routed (TYPE http, HTTP_PROXY 'proxy.invalid:8080', SCOPE 'https://athena.{ATHENA_TEST_REGION}.amazonaws.com');
+
+statement error
+ATTACH 'athena://{ATHENA_TEST_REGION}/{ATHENA_TEST_WORKGROUP}' AS secret_route (TYPE athena);
+----
+<REGEX>:.*http secret 'routed' sets an http_proxy.*
+
+statement ok
+DROP SECRET routed;
+
+statement ok
+ATTACH 'athena://{ATHENA_TEST_REGION}/{ATHENA_TEST_WORKGROUP}' AS athena_ok (TYPE athena);

@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Athena extension for DuckDB maintainers <noreply@amazon.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH 15/16] ipc: close the verification call, stop printing past
+ the buffer, drop dead statements and clear the freed field table
+
+Origin: local change; candidate for an upstream pull request
+
+ArrowIpcDecoderVerifyHeader closed its verification call after the result
+check, so the check sat inside the ns() macro argument and expanded
+correctly only because the namespace macro pastes onto the first token.
+ArrowIpcDecoderPeekFooter printed the bytes after the buffer with %s when
+the trailing magic was wrong. ArrowIpcDecoderDecodeHeader carried two
+unreachable statements after the metadata version switch.
+ArrowIpcDecoderSetSchemaWithDictionaries left the freed field table pointer
+set, so a rejected schema followed by a reset freed it again.
+---
+ src/nanoarrow/ipc/decoder.c | 10 ++++------
+ 1 file changed, 4 insertions(+), 6 deletions(-)
+
+diff --git a/src/nanoarrow/ipc/decoder.c b/src/nanoarrow/ipc/decoder.c
+index 803ca7e..f80eab0 100644
+--- a/src/nanoarrow/ipc/decoder.c
++++ b/src/nanoarrow/ipc/decoder.c
+@@ -1606,8 +1606,8 @@ ArrowErrorCode ArrowIpcDecoderVerifyHeader(struct ArrowIpcDecoder* decoder,
+   // Run flatbuffers verification
+   enum flatcc_verify_error_no verify_error =
+       ns(Message_verify_as_root(data.data.as_uint8,
+-                                decoder->header_size_bytes - prefix_size_bytes);
+-         if (verify_error != flatcc_verify_ok)) {
++                                decoder->header_size_bytes - prefix_size_bytes));
++  if (verify_error != flatcc_verify_ok) {
+     ArrowErrorSet(error, "Message flatbuffer verification failed (%d) %s",
+                   (int)verify_error, flatcc_verify_error_string(verify_error));
+     return EINVAL;
+@@ -1643,7 +1643,7 @@ ArrowErrorCode ArrowIpcDecoderPeekFooter(struct ArrowIpcDecoder* decoder,
+   const char* footer_size_data = magic - sizeof(int32_t);
+ 
+   if (memcmp(magic, NANOARROW_IPC_MAGIC, strlen(NANOARROW_IPC_MAGIC)) != 0) {
+-    ArrowErrorSet(error, "Expected file to end with ARROW1 but got %s", data_end);
++    ArrowErrorSet(error, "Expected file to end with ARROW1");
+     return EINVAL;
+   }
+ 
+@@ -1741,9 +1741,6 @@ ArrowErrorCode ArrowIpcDecoderDecodeHeader(struct ArrowIpcDecoder* decoder,
+     case ns(MetadataVersion_V4):
+     case ns(MetadataVersion_V5):
+       break;
+-      ArrowErrorSet(error, "Expected metadata version V4 or V5 but found %s",
+-                    ns(MetadataVersion_name(ns(Message_version(message)))));
+-      return EINVAL;
+     case ns(MetadataVersion_V1):
+     case ns(MetadataVersion_V2):
+     case ns(MetadataVersion_V3):
+@@ -1993,6 +1990,7 @@ ArrowErrorCode ArrowIpcDecoderSetSchemaWithDictionaries(
+   }
+   if (private_data->fields != NULL) {
+     ArrowFree(private_data->fields);
++    private_data->fields = NULL;
+   }
+ 
+   // Allocate Array and ArrayView based on schema without moving the schema.

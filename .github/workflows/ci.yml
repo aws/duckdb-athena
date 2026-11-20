@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DUCKDB_TAG: v2.0.0
+  DUCKDB_SHA: d54cbbe3df17e8e5ce68312f483b4155836112aa
+  DUCKDB_FLAGS: -DCMAKE_BUILD_TYPE=Release -DBUILD_UNITTESTS=OFF -DDUCKDB_EXPLICIT_VERSION=v2.0.0
+  DUCKDB_TARGETS: duckdb duckdb_static duckdb_platform
+
+jobs:
+  build:
+    name: build-${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            os: ubuntu-24.04
+          - name: macos
+            os: macos-15
+          - name: windows
+            os: windows-2022
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          pin=$(tr -d '[:space:]' < .clang-format-version)
+          sudo apt-get update && sudo apt-get install -y clang-format-$pin
+          cmake -DMODE=CHECK -DCLANG_FORMAT=/usr/bin/clang-format-$pin -DSOURCE_DIR="$PWD" -P cmake/format.cmake
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: duckdb/duckdb
+          ref: ${{ env.DUCKDB_SHA }}
+          path: duckdb
+          persist-credentials: false
+      - name: Set build environment
+        shell: bash
+        run: |
+          echo "CMAKE_BUILD_PARALLEL_LEVEL=${NUMBER_OF_PROCESSORS:-$(getconf _NPROCESSORS_ONLN)}" >> "$GITHUB_ENV"
+          echo "DUCKDB_CACHE_KEY=duckdb-$RUNNER_OS-$RUNNER_ARCH-$DUCKDB_SHA-${ImageVersion:-$(uname -r)}-$(printf %s "$DUCKDB_FLAGS $DUCKDB_TARGETS" | cksum | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
+          echo "EXTENSION_FLAGS=-DCMAKE_BUILD_TYPE=Release -DDUCKDB_SOURCE_DIR=${GITHUB_WORKSPACE//\\//}/duckdb -DDUCKDB_VERSION=$DUCKDB_TAG -DEXTENSION_VERSION=$(git describe --tags --always) -DFEDERATION_FORMAT=OFF -DFEDERATION_TEST_TIMEOUT=1800" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: duckdb-build
+        with:
+          path: duckdb/build/shared
+          key: ${{ env.DUCKDB_CACHE_KEY }}
+      - name: Build DuckDB
+        if: steps.duckdb-build.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          cmake -S duckdb -B duckdb/build/shared $DUCKDB_FLAGS
+          cmake --build duckdb/build/shared --config Release --target $DUCKDB_TARGETS
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: steps.duckdb-build.outputs.cache-hit != 'true'
+        with:
+          path: duckdb/build/shared
+          key: ${{ env.DUCKDB_CACHE_KEY }}
+      - name: Build extension
+        shell: bash
+        run: |
+          cmake -S . -B build-ext $EXTENSION_FLAGS
+          cmake --build build-ext --config Release
+      - name: Static build and tests
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cmake -S . -B build-static $EXTENSION_FLAGS -DFEDERATION_STATIC_BUILD=ON
+          cmake --build build-static --config Release
+          ctest --test-dir build-static --build-config Release --output-on-failure --no-tests=error
+      - name: Test
+        shell: bash
+        run: ctest --test-dir build-ext --build-config Release --output-on-failure --no-tests=error
+      - name: Security tests
+        if: runner.os != 'Windows'
+        shell: bash
+        run: test/security/run_tests.sh
