@@ -33,12 +33,16 @@ jobs:
             os: ubuntu-24.04
             duckdb_tag: v2.0.1
             duckdb_sha: 8d78114e90a53823803660bf821f6073ac87da8c
+          - name: linux-arm64-v2.0.1
+            os: ubuntu-24.04-arm
+            duckdb_tag: v2.0.1
+            duckdb_sha: 8d78114e90a53823803660bf821f6073ac87da8c
           - name: macos-v2.0.1
             os: macos-15
             duckdb_tag: v2.0.1
             duckdb_sha: 8d78114e90a53823803660bf821f6073ac87da8c
           - name: windows-v2.0.1
-            os: windows-2022
+            os: windows-2025-vs2026
             duckdb_tag: v2.0.1
             duckdb_sha: 8d78114e90a53823803660bf821f6073ac87da8c
           - name: linux-v2.0.0
