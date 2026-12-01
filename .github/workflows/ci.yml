@@ -99,7 +99,7 @@ jobs:
             echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
             echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
           } >> "$GITHUB_ENV"
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: runner.os != 'Windows'
         id: ccache
         with:
@@ -108,7 +108,7 @@ jobs:
           restore-keys: |
             ccache-${{ runner.os }}-${{ runner.arch }}-${{ env.DUCKDB_SHA }}-${{ hashFiles('**/CMakeLists.txt', '!duckdb/**') }}-
             ccache-${{ runner.os }}-${{ runner.arch }}-${{ env.DUCKDB_SHA }}-
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: duckdb-build
         with:
           path: duckdb/build/shared
