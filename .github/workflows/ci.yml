@@ -27,12 +27,24 @@ jobs:
     name: build-${{ matrix.name }}
     strategy:
       fail-fast: false
-      # Pull requests build Linux only (both DuckDB versions); every other trigger builds the full matrix.
       matrix:
-        include: >-
-          ${{ fromJSON(github.event_name == 'pull_request'
-          && '[{"name": "linux-v2.0.1", "os": "ubuntu-24.04", "duckdb_tag": "v2.0.1", "duckdb_sha": "8d78114e90a53823803660bf821f6073ac87da8c"}, {"name": "linux-v2.0.0", "os": "ubuntu-24.04", "duckdb_tag": "v2.0.0", "duckdb_sha": "d54cbbe3df17e8e5ce68312f483b4155836112aa"}]'
-          || '[{"name": "linux-v2.0.1", "os": "ubuntu-24.04", "duckdb_tag": "v2.0.1", "duckdb_sha": "8d78114e90a53823803660bf821f6073ac87da8c"}, {"name": "macos-v2.0.1", "os": "macos-15", "duckdb_tag": "v2.0.1", "duckdb_sha": "8d78114e90a53823803660bf821f6073ac87da8c"}, {"name": "windows-v2.0.1", "os": "windows-2022", "duckdb_tag": "v2.0.1", "duckdb_sha": "8d78114e90a53823803660bf821f6073ac87da8c"}, {"name": "linux-v2.0.0", "os": "ubuntu-24.04", "duckdb_tag": "v2.0.0", "duckdb_sha": "d54cbbe3df17e8e5ce68312f483b4155836112aa"}]') }}
+        include:
+          - name: linux-v2.0.1
+            os: ubuntu-24.04
+            duckdb_tag: v2.0.1
+            duckdb_sha: 8d78114e90a53823803660bf821f6073ac87da8c
+          - name: macos-v2.0.1
+            os: macos-15
+            duckdb_tag: v2.0.1
+            duckdb_sha: 8d78114e90a53823803660bf821f6073ac87da8c
+          - name: windows-v2.0.1
+            os: windows-2022
+            duckdb_tag: v2.0.1
+            duckdb_sha: 8d78114e90a53823803660bf821f6073ac87da8c
+          - name: linux-v2.0.0
+            os: ubuntu-24.04
+            duckdb_tag: v2.0.0
+            duckdb_sha: d54cbbe3df17e8e5ce68312f483b4155836112aa
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     permissions:
