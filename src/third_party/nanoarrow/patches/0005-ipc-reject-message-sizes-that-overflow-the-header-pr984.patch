@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Athena extension for DuckDB maintainers <noreply@amazon.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH 05/16] ipc: reject message sizes that overflow the header size
+
+Origin: backport of https://github.com/apache/arrow-nanoarrow/pull/984,
+  commit 807a001093615dfaba238a69d2ede79d69999141, adapted: the error
+  message text differs from upstream
+
+A message length within the prefix size of INT32_MAX overflowed
+header_size_bytes, which was computed before the sign check. The sum is
+refused before it is computed.
+---
+ src/nanoarrow/ipc/decoder.c | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/src/nanoarrow/ipc/decoder.c b/src/nanoarrow/ipc/decoder.c
+index 1168e33..2cc15f7 100644
+--- a/src/nanoarrow/ipc/decoder.c
++++ b/src/nanoarrow/ipc/decoder.c
+@@ -1494,8 +1494,6 @@ static inline int ArrowIpcDecoderReadHeaderPrefix(struct ArrowIpcDecoder* decode
+     length = ArrowIpcReadInt32LE(data_mut, swap_endian);
+     *prefix_size_bytes = sizeof(continuation) + sizeof(length);
+   }
+-  decoder->header_size_bytes = *prefix_size_bytes + length;
+-
+   if (length < 0) {
+     ArrowErrorSet(error,
+                   "Expected message size > 0 but found message size of %" PRId32 " bytes",
+@@ -1503,6 +1501,16 @@ static inline int ArrowIpcDecoderReadHeaderPrefix(struct ArrowIpcDecoder* decode
+     return EINVAL;
+   }
+ 
++  if (length > INT32_MAX - *prefix_size_bytes) {
++    ArrowErrorSet(error,
++                  "Expected message size <= %" PRId32
++                  " bytes but found message size of %" PRId32 " bytes",
++                  INT32_MAX - *prefix_size_bytes, length);
++    return EINVAL;
++  }
++
++  decoder->header_size_bytes = *prefix_size_bytes + length;
++
+   if (length == 0) {
+     ArrowErrorSet(error, "End of Arrow stream");
+     return ENODATA;

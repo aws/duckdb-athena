@@ -1,1 +1,16 @@
+Athena extension for DuckDB
 Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+Apache Arrow nanoarrow
+Copyright 2023 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+
+Apache Arrow ADBC
+Copyright 2022-2026 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+
+Third-party software and its licenses are listed in THIRD-PARTY-LICENSES.

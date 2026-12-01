@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Athena extension for DuckDB maintainers <noreply@amazon.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH 14/16] ipc: do not overflow the footer size check in
+ VerifyFooter and DecodeFooter
+
+Origin: port of upstream's open pull request
+  https://github.com/apache/arrow-nanoarrow/pull/1014 (head
+  da46db7c92b04a91cb9b1a33b2a1a3e6d651a10e)
+
+ArrowIpcDecoderVerifyFooter and ArrowIpcDecoderDecodeFooter summed the
+footer size and the trailing bytes in int32, so a footer size near INT32_MAX
+wrapped negative, skipped the length check and pointed the flatbuffer read
+past the data. The sum is 64-bit and the decode checks the buffer length as
+the verify already did.
+---
+ src/nanoarrow/ipc/decoder.c | 20 +++++++++++++++-----
+ 1 file changed, 15 insertions(+), 5 deletions(-)
+
+diff --git a/src/nanoarrow/ipc/decoder.c b/src/nanoarrow/ipc/decoder.c
+index d084353..803ca7e 100644
+--- a/src/nanoarrow/ipc/decoder.c
++++ b/src/nanoarrow/ipc/decoder.c
+@@ -1670,11 +1670,12 @@ ArrowErrorCode ArrowIpcDecoderVerifyFooter(struct ArrowIpcDecoder* decoder,
+ 
+   // Check that data contains at least the entire footer (return ESPIPE to signal
+   // that reading more data may help).
+-  int32_t footer_and_size_and_magic_size =
+-      decoder->header_size_bytes + sizeof(int32_t) + (int)strlen(NANOARROW_IPC_MAGIC);
++  int64_t footer_and_size_and_magic_size = (int64_t)decoder->header_size_bytes +
++                                           (int64_t)sizeof(int32_t) +
++                                           (int64_t)strlen(NANOARROW_IPC_MAGIC);
+   if (data.size_bytes < footer_and_size_and_magic_size) {
+     ArrowErrorSet(error,
+-                  "Expected >= %d bytes of data but only %" PRId64
++                  "Expected >= %" PRId64 " bytes of data but only %" PRId64
+                   " bytes are in the buffer",
+                   footer_and_size_and_magic_size, data.size_bytes);
+     return ESPIPE;
+@@ -1858,8 +1859,17 @@ ArrowErrorCode ArrowIpcDecoderDecodeFooter(struct ArrowIpcDecoder* decoder,
+   struct ArrowIpcDecoderPrivate* private_data =
+       (struct ArrowIpcDecoderPrivate*)decoder->private_data;
+ 
+-  int32_t footer_and_size_and_magic_size =
+-      decoder->header_size_bytes + sizeof(int32_t) + (int)strlen(NANOARROW_IPC_MAGIC);
++  int64_t footer_and_size_and_magic_size = (int64_t)decoder->header_size_bytes +
++                                           (int64_t)sizeof(int32_t) +
++                                           (int64_t)strlen(NANOARROW_IPC_MAGIC);
++  if (data.size_bytes < footer_and_size_and_magic_size) {
++    ArrowErrorSet(error,
++                  "Expected >= %" PRId64 " bytes of data but only %" PRId64
++                  " bytes are in the buffer",
++                  footer_and_size_and_magic_size, data.size_bytes);
++    return ESPIPE;
++  }
++
+   const uint8_t* footer_data =
+       data.data.as_uint8 + data.size_bytes - footer_and_size_and_magic_size;
+   ns(Footer_table_t) footer = ns(Footer_as_root(footer_data));

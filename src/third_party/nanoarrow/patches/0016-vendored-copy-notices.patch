@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Athena extension for DuckDB maintainers <noreply@amazon.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH 16/16] add the vendored copy's modification notices
+
+Origin: local change for the vendored copy only; not a candidate for an
+  upstream pull request
+
+Each patched file opens with a line saying it is modified from Apache Arrow
+nanoarrow 0.9.0 and that the changes are listed in THIRD-PARTY-LICENSES, and
+the licence header of ipc/decoder.c records that the file carries
+modifications by Amazon.com, Inc. or its affiliates. Only decoder.c carries
+that second line because the vendored copy carried it there before this
+series existed and the series keeps the vendored bytes. A later tag bump
+updates the version named in the first lines.
+---
+ src/nanoarrow/common/array.c        | 1 +
+ src/nanoarrow/common/inline_array.h | 1 +
+ src/nanoarrow/common/inline_types.h | 1 +
+ src/nanoarrow/ipc/decoder.c         | 2 ++
+ src/nanoarrow/nanoarrow_ipc.h       | 1 +
+ 5 files changed, 6 insertions(+)
+
+diff --git a/src/nanoarrow/common/array.c b/src/nanoarrow/common/array.c
+index 9a1b985..6680514 100644
+--- a/src/nanoarrow/common/array.c
++++ b/src/nanoarrow/common/array.c
+@@ -1,3 +1,4 @@
++// Modified by Amazon.com, Inc. or its affiliates from Apache Arrow nanoarrow 0.9.0; the changes are listed in THIRD-PARTY-LICENSES.
+ // Licensed to the Apache Software Foundation (ASF) under one
+ // or more contributor license agreements.  See the NOTICE file
+ // distributed with this work for additional information
+diff --git a/src/nanoarrow/common/inline_array.h b/src/nanoarrow/common/inline_array.h
+index b3af313..bc67bc0 100644
+--- a/src/nanoarrow/common/inline_array.h
++++ b/src/nanoarrow/common/inline_array.h
+@@ -1,3 +1,4 @@
++// Modified by Amazon.com, Inc. or its affiliates from Apache Arrow nanoarrow 0.9.0; the changes are listed in THIRD-PARTY-LICENSES.
+ // Licensed to the Apache Software Foundation (ASF) under one
+ // or more contributor license agreements.  See the NOTICE file
+ // distributed with this work for additional information
+diff --git a/src/nanoarrow/common/inline_types.h b/src/nanoarrow/common/inline_types.h
+index 1c1cd0b..1130ef3 100644
+--- a/src/nanoarrow/common/inline_types.h
++++ b/src/nanoarrow/common/inline_types.h
+@@ -1,3 +1,4 @@
++// Modified by Amazon.com, Inc. or its affiliates from Apache Arrow nanoarrow 0.9.0; the changes are listed in THIRD-PARTY-LICENSES.
+ // Licensed to the Apache Software Foundation (ASF) under one
+ // or more contributor license agreements.  See the NOTICE file
+ // distributed with this work for additional information
+diff --git a/src/nanoarrow/ipc/decoder.c b/src/nanoarrow/ipc/decoder.c
+index f80eab0..eddba3b 100644
+--- a/src/nanoarrow/ipc/decoder.c
++++ b/src/nanoarrow/ipc/decoder.c
+@@ -1,3 +1,4 @@
++// Modified by Amazon.com, Inc. or its affiliates from Apache Arrow nanoarrow 0.9.0; the changes are listed in THIRD-PARTY-LICENSES.
+ // Licensed to the Apache Software Foundation (ASF) under one
+ // or more contributor license agreements.  See the NOTICE file
+ // distributed with this work for additional information
+@@ -14,6 +15,7 @@
+ // KIND, either express or implied.  See the License for the
+ // specific language governing permissions and limitations
+ // under the License.
++// Modifications Copyright 2026 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+ 
+ #include <errno.h>
+ #include <inttypes.h>
+diff --git a/src/nanoarrow/nanoarrow_ipc.h b/src/nanoarrow/nanoarrow_ipc.h
+index 7cc8c7f..f15632e 100644
+--- a/src/nanoarrow/nanoarrow_ipc.h
++++ b/src/nanoarrow/nanoarrow_ipc.h
+@@ -1,3 +1,4 @@
++// Modified by Amazon.com, Inc. or its affiliates from Apache Arrow nanoarrow 0.9.0; the changes are listed in THIRD-PARTY-LICENSES.
+ // Licensed to the Apache Software Foundation (ASF) under one
+ // or more contributor license agreements.  See the NOTICE file
+ // distributed with this work for additional information

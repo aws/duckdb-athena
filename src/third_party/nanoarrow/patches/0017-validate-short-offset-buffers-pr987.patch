@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Athena extension for DuckDB maintainers <noreply@amazon.com>
+Date: Fri, 27 Nov 2026 00:00:00 +0000
+Subject: [PATCH 17/19] validate-short-offset-buffers-pr987
+
+Origin: https://github.com/apache/arrow-nanoarrow/pull/987, commit 26bd2a982921729f56e2a424d75a027a97debfc5
+Only the vendored library source changes are carried. Upstream tests are
+replaced by extension contract tests. New explanatory source comments are
+omitted; existing comments and license text are preserved.
+
+---
+--- a/src/nanoarrow/common/array.c
++++ b/src/nanoarrow/common/array.c
+@@ -1364,7 +1364,8 @@
+   switch (array_view->storage_type) {
+     case NANOARROW_TYPE_STRING:
+     case NANOARROW_TYPE_BINARY:
+-      if (array_view->buffer_views[1].size_bytes != 0) {
++      if (array_view->buffer_views[1].size_bytes >=
++          (offset_plus_length + 1) * (int64_t)sizeof(int32_t)) {
+         first_offset = ArrowBufferViewGetInt32Unsafe(&array_view->buffer_views[1],
+                                                      array_view->offset);
+         if (first_offset < 0) {
+@@ -1402,7 +1403,8 @@
+ 
+     case NANOARROW_TYPE_LARGE_STRING:
+     case NANOARROW_TYPE_LARGE_BINARY:
+-      if (array_view->buffer_views[1].size_bytes != 0) {
++      if (array_view->buffer_views[1].size_bytes >=
++          (offset_plus_length + 1) * (int64_t)sizeof(int64_t)) {
+         first_offset = ArrowBufferViewGetInt64Unsafe(&array_view->buffer_views[1],
+                                                      array_view->offset);
+         if (first_offset < 0) {
+@@ -1453,7 +1455,8 @@
+ 
+     case NANOARROW_TYPE_LIST:
+     case NANOARROW_TYPE_MAP:
+-      if (array_view->buffer_views[1].size_bytes != 0) {
++      if (array_view->buffer_views[1].size_bytes >=
++          (offset_plus_length + 1) * (int64_t)sizeof(int32_t)) {
+         first_offset = ArrowBufferViewGetInt32Unsafe(&array_view->buffer_views[1],
+                                                      array_view->offset);
+         if (first_offset < 0) {
+@@ -1483,7 +1486,8 @@
+       break;
+ 
+     case NANOARROW_TYPE_LARGE_LIST:
+-      if (array_view->buffer_views[1].size_bytes != 0) {
++      if (array_view->buffer_views[1].size_bytes >=
++          (offset_plus_length + 1) * (int64_t)sizeof(int64_t)) {
+         first_offset = ArrowBufferViewGetInt64Unsafe(&array_view->buffer_views[1],
+                                                      array_view->offset);
+         if (first_offset < 0) {
