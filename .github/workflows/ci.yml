@@ -27,24 +27,12 @@ jobs:
     name: build-${{ matrix.name }}
     strategy:
       fail-fast: false
+      # Pull requests build Linux only (both DuckDB versions); every other trigger builds the full matrix.
       matrix:
-        include:
-          - name: linux-v2.0.1
-            os: ubuntu-24.04
-            duckdb_tag: v2.0.1
-            duckdb_sha: 8d78114e90a53823803660bf821f6073ac87da8c
-          - name: macos-v2.0.1
-            os: macos-15
-            duckdb_tag: v2.0.1
-            duckdb_sha: 8d78114e90a53823803660bf821f6073ac87da8c
-          - name: windows-v2.0.1
-            os: windows-2022
-            duckdb_tag: v2.0.1
-            duckdb_sha: 8d78114e90a53823803660bf821f6073ac87da8c
-          - name: linux-v2.0.0
-            os: ubuntu-24.04
-            duckdb_tag: v2.0.0
-            duckdb_sha: d54cbbe3df17e8e5ce68312f483b4155836112aa
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"name": "linux-v2.0.1", "os": "ubuntu-24.04", "duckdb_tag": "v2.0.1", "duckdb_sha": "8d78114e90a53823803660bf821f6073ac87da8c"}, {"name": "linux-v2.0.0", "os": "ubuntu-24.04", "duckdb_tag": "v2.0.0", "duckdb_sha": "d54cbbe3df17e8e5ce68312f483b4155836112aa"}]'
+          || '[{"name": "linux-v2.0.1", "os": "ubuntu-24.04", "duckdb_tag": "v2.0.1", "duckdb_sha": "8d78114e90a53823803660bf821f6073ac87da8c"}, {"name": "macos-v2.0.1", "os": "macos-15", "duckdb_tag": "v2.0.1", "duckdb_sha": "8d78114e90a53823803660bf821f6073ac87da8c"}, {"name": "windows-v2.0.1", "os": "windows-2022", "duckdb_tag": "v2.0.1", "duckdb_sha": "8d78114e90a53823803660bf821f6073ac87da8c"}, {"name": "linux-v2.0.0", "os": "ubuntu-24.04", "duckdb_tag": "v2.0.0", "duckdb_sha": "d54cbbe3df17e8e5ce68312f483b4155836112aa"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     permissions:
@@ -58,6 +46,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Check SPDX headers
+        if: runner.os == 'Linux'
+        shell: bash
+        run: tools/check-spdx-headers.sh
       - name: Check formatting
         if: runner.os == 'Linux'
         shell: bash
@@ -144,10 +136,10 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: ccache --show-stats
-      # Save on branch runs; PR and merge queue caches are scoped to temporary refs.
+      # Save only after a DuckDB rebuild on a branch run; PR and merge queue caches are scoped to temporary refs.
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         if: >-
-          runner.os != 'Windows'
+          runner.os != 'Windows' && steps.duckdb-build.outputs.cache-hit != 'true'
           && github.event_name != 'pull_request' && github.event_name != 'merge_group'
         with:
           path: ${{ runner.temp }}/ccache
