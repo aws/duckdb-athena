@@ -121,7 +121,7 @@ jobs:
           read -ra targets <<< "$DUCKDB_TARGETS"
           cmake -S duckdb -B duckdb/build/shared "${flags[@]}"
           cmake --build duckdb/build/shared --config Release --target "${targets[@]}"
-      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.duckdb-build.outputs.cache-hit != 'true'
         with:
           path: duckdb/build/shared
@@ -145,7 +145,7 @@ jobs:
         shell: bash
         run: ccache --show-stats
       # Save on branch runs; PR and merge queue caches are scoped to temporary refs.
-      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: >-
           runner.os != 'Windows'
           && github.event_name != 'pull_request' && github.event_name != 'merge_group'
