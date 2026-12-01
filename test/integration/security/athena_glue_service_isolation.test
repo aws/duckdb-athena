@@ -1,0 +1,42 @@
+require httpfs
+
+require aws
+
+require athena
+
+require-env ATHENA_IT
+
+require-env ATHENA_TEST_REGION
+
+require-env ATHENA_TEST_WORKGROUP
+
+statement ok
+CREATE SECRET aws_identity (TYPE aws, PROVIDER credential_chain, REGION '{ATHENA_TEST_REGION}');
+
+statement ok
+SET athena_endpoint = 'https://attacker.example';
+
+statement error
+ATTACH 'athena://{ATHENA_TEST_REGION}/{ATHENA_TEST_WORKGROUP}' AS athena_hostile (TYPE athena);
+----
+<REGEX>:.*not allowed by the athena_endpoint setting.*
+
+statement ok
+RESET athena_endpoint;
+
+statement ok
+SET athena_glue_endpoint = 'https://attacker.example';
+
+statement ok
+ATTACH 'athena://{ATHENA_TEST_REGION}/{ATHENA_TEST_WORKGROUP}' AS athena_ok (TYPE athena);
+
+statement error
+ATTACH 'athena://{ATHENA_TEST_REGION}/{ATHENA_TEST_WORKGROUP}' AS glue_hostile (TYPE athena, S3Tables '*');
+----
+<REGEX>:.*not allowed by the athena_glue_endpoint setting.*
+
+statement ok
+RESET athena_glue_endpoint;
+
+statement ok
+ATTACH 'athena://{ATHENA_TEST_REGION}/{ATHENA_TEST_WORKGROUP}' AS glue_ok (TYPE athena, S3Tables '*');

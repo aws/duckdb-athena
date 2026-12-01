@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Athena extension for DuckDB maintainers <noreply@amazon.com>
+Date: Fri, 27 Nov 2026 00:00:00 +0000
+Subject: [PATCH 19/19] read-unaligned-endian-swap-inputs
+
+Origin: Local change: use the alignment-safe buffer getters for endian-swap source reads
+The extension contract test covers aligned and unaligned opposite-endian
+integer, decimal and interval buffers. Existing comments and license text
+are preserved.
+
+---
+--- a/src/nanoarrow/ipc/decoder.c
++++ b/src/nanoarrow/ipc/decoder.c
+@@ -2352,14 +2352,13 @@
+     case NANOARROW_TYPE_DECIMAL32: {
+       uint32_t* ptr = (uint32_t*)dst->data;
+       for (int64_t i = 0; i < (dst->size_bytes / 4); i++) {
+-        ptr[i] = bswap32(out_view->data.as_uint32[i]);
++        ptr[i] = bswap32(ArrowBufferViewGetUInt32Unsafe(out_view, i));
+       }
+       break;
+     }
+     case NANOARROW_TYPE_DECIMAL64:
+     case NANOARROW_TYPE_DECIMAL128:
+     case NANOARROW_TYPE_DECIMAL256: {
+-      const uint64_t* ptr_src = out_view->data.as_uint64;
+       uint64_t* ptr_dst = (uint64_t*)dst->data;
+       uint64_t words[4];
+       int n_words = (int)(src->element_size_bits / 64);
+@@ -2367,7 +2366,7 @@
+ 
+       for (int64_t i = 0; i < (dst->size_bytes / n_words / 8); i++) {
+         for (int j = 0; j < n_words; j++) {
+-          words[j] = bswap64(ptr_src[i * n_words + j]);
++          words[j] = bswap64(ArrowBufferViewGetUInt64Unsafe(out_view, i * n_words + j));
+         }
+ 
+         for (int j = 0; j < n_words; j++) {
+@@ -2379,7 +2378,7 @@
+     case NANOARROW_TYPE_INTERVAL_DAY_TIME: {
+       uint32_t* ptr = (uint32_t*)dst->data;
+       for (int64_t i = 0; i < (dst->size_bytes / 4); i++) {
+-        ptr[i] = bswap32(out_view->data.as_uint32[i]);
++        ptr[i] = bswap32(ArrowBufferViewGetUInt32Unsafe(out_view, i));
+       }
+       break;
+     }
+@@ -2402,21 +2401,21 @@
+         case 16: {
+           uint16_t* ptr = (uint16_t*)dst->data;
+           for (int64_t i = 0; i < (dst->size_bytes / 2); i++) {
+-            ptr[i] = bswap16(out_view->data.as_uint16[i]);
++            ptr[i] = bswap16(ArrowBufferViewGetUInt16Unsafe(out_view, i));
+           }
+           break;
+         }
+         case 32: {
+           uint32_t* ptr = (uint32_t*)dst->data;
+           for (int64_t i = 0; i < (dst->size_bytes / 4); i++) {
+-            ptr[i] = bswap32(out_view->data.as_uint32[i]);
++            ptr[i] = bswap32(ArrowBufferViewGetUInt32Unsafe(out_view, i));
+           }
+           break;
+         }
+         case 64: {
+           uint64_t* ptr = (uint64_t*)dst->data;
+           for (int64_t i = 0; i < (dst->size_bytes / 8); i++) {
+-            ptr[i] = bswap64(out_view->data.as_uint64[i]);
++            ptr[i] = bswap64(ArrowBufferViewGetUInt64Unsafe(out_view, i));
+           }
+           break;
+         }

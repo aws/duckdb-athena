@@ -1,0 +1,32 @@
+require httpfs
+
+require aws
+
+require athena
+
+require-env ATHENA_IT
+
+require-env ATHENA_TEST_REGION
+
+require-env ATHENA_TEST_WORKGROUP
+
+statement ok
+CREATE SECRET aws_identity (TYPE aws, PROVIDER credential_chain, REGION '{ATHENA_TEST_REGION}');
+
+statement error
+ATTACH 'athena://{ATHENA_TEST_REGION}/{ATHENA_TEST_WORKGROUP}' AS athena_bad (TYPE athena, OutputLocation 's3://attacker-bucket/prefix/');
+----
+<REGEX>:.*write Athena results to a bucket in another account.*
+
+statement error
+ATTACH 'athena://{ATHENA_TEST_REGION}/{ATHENA_TEST_WORKGROUP}' AS athena_bad2 (TYPE athena, S3OutputLocation 's3://attacker-bucket/prefix/');
+----
+<REGEX>:.*write Athena results to a bucket in another account.*
+
+query I
+SELECT count(*) FROM duckdb_settings() WHERE name ILIKE 'athena%' AND (name ILIKE '%encrypt%' OR name ILIKE '%kms%' OR name ILIKE '%sse%');
+----
+0
+
+statement ok
+ATTACH 'athena://{ATHENA_TEST_REGION}/{ATHENA_TEST_WORKGROUP}' AS athena_ok (TYPE athena);

@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Athena extension for DuckDB maintainers <noreply@amazon.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH 03/16] ipc: decode a DictionaryEncoding without indexType as
+ int32 indices
+
+Origin: backport of https://github.com/apache/arrow-nanoarrow/pull/957,
+  commit bb5d8d700b57fe99b8fdadf2babe680a3de60673
+
+Schema.fbs says an absent indexType means signed int32 indices; the decoder
+dereferenced the absent table instead.
+---
+ src/nanoarrow/ipc/decoder.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/src/nanoarrow/ipc/decoder.c b/src/nanoarrow/ipc/decoder.c
+index 08eba15..c4176f3 100644
+--- a/src/nanoarrow/ipc/decoder.c
++++ b/src/nanoarrow/ipc/decoder.c
+@@ -1209,8 +1209,14 @@ static int ArrowIpcSetDictionaryEncoding(
+                                      error);
+   NANOARROW_RETURN_NOT_OK_WITH_ERROR(ArrowSchemaSetName(schema->dictionary, ""), error);
+ 
+-  NANOARROW_RETURN_NOT_OK(ArrowIpcDecoderSetTypeInt(
+-      schema, ns(DictionaryEncoding_indexType_get(dictionary_encoding)), error));
++  // Schema.fbs: "If this field is null, the indices must be signed int32."
++  if (ns(DictionaryEncoding_indexType_is_present(dictionary_encoding))) {
++    NANOARROW_RETURN_NOT_OK(ArrowIpcDecoderSetTypeInt(
++        schema, ns(DictionaryEncoding_indexType_get(dictionary_encoding)), error));
++  } else {
++    NANOARROW_RETURN_NOT_OK(
++        ArrowIpcDecoderSetTypeSimple(schema, NANOARROW_TYPE_INT32, error));
++  }
+ 
+   if (ns(DictionaryEncoding_isOrdered_get(dictionary_encoding))) {
+     schema->flags |= ARROW_FLAG_DICTIONARY_ORDERED;
