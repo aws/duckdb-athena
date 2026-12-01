@@ -77,6 +77,8 @@ jobs:
         with:
           languages: c-cpp
           build-mode: manual
+          # The C++ TRAP cache reader aborts when the cache has no tarballs yet.
+          trap-caching: false
       # No ccache here: a cache hit skips the compiler call that CodeQL traces.
       - name: Build extension
         shell: bash
