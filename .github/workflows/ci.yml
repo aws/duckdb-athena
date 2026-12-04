@@ -54,7 +54,7 @@ jobs:
       DUCKDB_SHA: ${{ matrix.duckdb_sha }}
       DUCKDB_FLAGS: -DCMAKE_BUILD_TYPE=Release -DBUILD_UNITTESTS=OFF -DDUCKDB_EXPLICIT_VERSION=${{ matrix.duckdb_tag }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -65,7 +65,7 @@ jobs:
           pin=$(tr -d '[:space:]' < .clang-format-version)
           sudo apt-get update && sudo apt-get install -y "clang-format-$pin"
           cmake -DMODE=CHECK "-DCLANG_FORMAT=/usr/bin/clang-format-$pin" -DSOURCE_DIR="$PWD" -P cmake/format.cmake
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: duckdb/duckdb
           ref: ${{ env.DUCKDB_SHA }}
