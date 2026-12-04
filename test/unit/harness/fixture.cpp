@@ -403,8 +403,7 @@ FedTestDB::FedTestDB(FixtureOptions options)
       db(nullptr, PrepareConfig(config, options)),
       con(db) {
   auto& instance = *db.instance;
-  clock = make_shared_ptr<TestClock>();
-  instance.GetObjectCache().Put(FederationClock::ObjectType(), clock);
+  clock = instance.GetObjectCache().GetOrCreate<TestClock>(FederationClock::ObjectType());
   SecretManager::Get(instance).SetEnablePersistentSecrets(!options.persistent_secret_dir.empty());
   if (!options.persistent_secret_dir.empty()) {
     SecretManager::Get(instance).SetPersistentSecretPath(options.persistent_secret_dir);

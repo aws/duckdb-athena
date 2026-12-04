@@ -12,7 +12,7 @@
 
 namespace fedtest {
 
-class TestClock : public duckdb::FederationClock {
+class TestClock final : public duckdb::FederationClock {
  public:
   TimePoint Now() const override { return epoch_ + Duration(elapsed_ms_.load()); }
 

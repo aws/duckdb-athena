@@ -201,7 +201,7 @@ inline Payload Values(Kind kind, int variadic_count = 2, bool big_endian = false
   payload.buffers.push_back({13});
   if (IsBinary(kind)) {
     payload.counts_present = true;
-    payload.counts = {variadic_count};
+    payload.counts.push_back(variadic_count);
     auto values = ExpectedStrings(kind, variadic_count);
     std::vector<std::vector<uint8_t>> data(variadic_count);
     std::vector<uint8_t> descriptors;

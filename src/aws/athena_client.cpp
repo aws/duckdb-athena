@@ -1108,7 +1108,7 @@ bool FederationAthenaRefusesListing(const std::exception& ex) {
     return false;
   }
   const auto start = field + code_field.size();
-  for (const string code : {string(ATHENA_ENTITY_NOT_FOUND_CODE), string("AccessDeniedException")}) {
+  for (const string& code : {string(ATHENA_ENTITY_NOT_FOUND_CODE), string("AccessDeniedException")}) {
     const auto end = start + code.size();
     if (message.compare(start, code.size(), code) == 0 &&
         (end == message.size() || message[end] == ';' || message[end] == ',' || message[end] == ')' ||

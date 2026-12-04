@@ -8,6 +8,9 @@ Run these commands from the repository root.
 - GCC 12.4 or newer on Linux, Apple Clang on macOS, or MSVC on Windows.
 - A DuckDB source tree matching the extension's target version.
 
+Compiler warnings are errors by default for the extension and its tests (`-Werror` on GCC/Clang,
+`/WX` on MSVC). Pass `-DTREAT_WARNINGS_AS_ERRORS=OFF` to disable this for a local build.
+
 ## Build from source
 
 This example builds against DuckDB v2.0.1 on Linux or macOS:

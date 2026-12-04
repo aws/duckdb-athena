@@ -164,7 +164,7 @@ function(fed_link_duckdb_engine target linkage)
         "${DUCKDB_SOURCE_DIR}/extension/loader/static_extension_autoregister.cpp")
 endfunction()
 
-option(TREAT_WARNINGS_AS_ERRORS "Promote every warning to an error" OFF)
+option(TREAT_WARNINGS_AS_ERRORS "Promote every warning to an error" ON)
 if(NOT MSVC)
     set(FEDERATION_WARNING_FLAGS -Wall -Wunused -Wnarrowing -pedantic -Werror=vla
                                  -Werror=deprecated-declarations)
@@ -173,6 +173,9 @@ if(NOT MSVC)
     endif()
 else()
     set(FEDERATION_WARNING_FLAGS "")
+    if(TREAT_WARNINGS_AS_ERRORS)
+        list(APPEND FEDERATION_WARNING_FLAGS /WX)
+    endif()
 endif()
 
 # --- clang-format on build ---------------------------------------------------------
@@ -532,5 +535,5 @@ if(TREAT_WARNINGS_AS_ERRORS)
     message(STATUS "Athena build: warnings      = ${FEDERATION_WARNING_FLAGS}")
 else()
     message(STATUS "Athena build: warnings      = ${FEDERATION_WARNING_FLAGS}, add -DTREAT_WARNINGS_AS_ERRORS=ON for "
-                   "blanket -Werror")
+                   "warnings as errors")
 endif()

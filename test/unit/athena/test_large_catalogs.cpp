@@ -714,8 +714,10 @@ FED_TEST(LargeCatalogAScanAndAChangingTableOnTwoConnectionsStayConsistent) {
   });
   for (int round = 0; round < 40; round++) {
     c.athena.ChangeTable("db0", "t1", [&](MockTable &table) {
-      table.columns = round % 2 == 0 ? Table("t1", {{"id", "bigint"}, {"name", "string"}, {"flag", "boolean"}}).columns
-                                     : Table("t1", {{"id", "bigint"}, {"name", "string"}}).columns;
+      table.columns = {{"id", "bigint"}, {"name", "string"}};
+      if (round % 2 == 0) {
+        table.columns.push_back({"flag", "boolean"});
+      }
     });
     const auto described = c.t.Described("ath.db0.t1");
     Check(described == COLUMNS || described == "id|BIGINT;name|VARCHAR;flag|BOOLEAN",

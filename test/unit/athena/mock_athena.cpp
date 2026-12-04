@@ -1099,19 +1099,6 @@ FakeResponse MockAthena::AnswerStreamModel(const RecordedRequest &request, idx_t
   return response;
 }
 
-static string QueryParam(const string &path, const string &name) {
-  const auto question = path.find('?');
-  if (question == string::npos) {
-    return string();
-  }
-  for (auto &part : duckdb::StringUtil::Split(path.substr(question + 1), '&')) {
-    if (part.rfind(name + "=", 0) == 0) {
-      return duckdb::StringUtil::URLDecode(part.substr(name.size() + 1));
-    }
-  }
-  return string();
-}
-
 void Rediscover(FedTestDB &t) {
   t.InTransaction([&](duckdb::ClientContext &context) {
     duckdb::Catalog::GetCatalog(context, "ath").Cast<duckdb::FederationCatalog>().Rediscover(context);

@@ -53,8 +53,6 @@ const string SYNTHETIC_RESULT_METADATA_SIDECAR_WITH_LEADING_SCALARS =
     Sidecar("qid-2", BytesField('\x12', "") + VarintField('\x18', 0),
             {SidecarColumn("three", "integer", 10, 0), SidecarColumn("label", "varchar", 8, 0)});
 
-const char NO_COLUMN_RESULTS[] =
-    "{\"ResultSet\":{\"Rows\":[],\"ResultSetMetadata\":{\"ColumnInfo\":[]}},\"UpdateCount\":0}";
 const char FIPS_ATHENA[] = "https://athena-fips.us-east-1.amazonaws.com";
 const char VPC_ATHENA[] = "https://vpce-0123456789abcdef0.athena.us-east-1.vpce.amazonaws.com";
 const char FIPS_S3[] = "https://s3-fips.us-east-1.amazonaws.com/results-bucket/prefix/";
