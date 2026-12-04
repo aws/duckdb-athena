@@ -68,10 +68,6 @@ struct TwoDatabases {
   MockAthena athena;
 };
 
-Parks DatabaseListing() {
-  return [](const string &op, const RecordedRequest &) { return op == "ListDatabases"; };
-}
-
 class Parked {
  public:
   Parked(TwoDatabases &f, const string &sql, Parks parks) : f_(f), con_(f.t.db) {

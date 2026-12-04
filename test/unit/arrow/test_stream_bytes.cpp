@@ -359,6 +359,10 @@ void CheckUnalignedOffsets(::ArrowType text_type, ::ArrowType list_type) {
     const T offsets[] = {0, 3, 7};
     std::memcpy(storage.data() + displacement, offsets, sizeof(offsets));
     ValidationView text(text_type);
+    if (text.view.storage_type != text_type) {
+      Check(false, "offset view uses the requested storage type");
+      return;
+    }
     text.view.offset = 1;
     text.view.length = 1;
     text.view.buffer_views[1].data.as_uint8 = storage.data() + displacement;

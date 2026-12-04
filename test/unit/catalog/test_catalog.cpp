@@ -181,7 +181,7 @@ struct LifetimeWorld {
     world.Install(t);
     world.discover = [this](FederationCatalog &discovered, FederationCatalog::DiscoveredState &state,
                             optional_ptr<ClientContext>) {
-      auto lifetime = std::make_shared<int>(lifetimes.size());
+      auto lifetime = std::make_shared<int>();
       lifetimes.push_back(lifetime);
       AddTable(discovered, state, TableSpec{"main", "t", "id INTEGER"});
       discovered.GetOrCreateSchema(state, "main").SetLazyLoader([lifetime](ClientContext &, FederationSchema &) {});
@@ -267,7 +267,7 @@ void DropTOnRediscovery(TestWorld &world, std::vector<std::weak_ptr<int>> &lifet
   auto standard = world.discover;
   world.discover = [&lifetimes, standard](FederationCatalog &catalog, FederationCatalog::DiscoveredState &state,
                                           optional_ptr<ClientContext> context) {
-    auto lifetime = std::make_shared<int>(lifetimes.size());
+    auto lifetime = std::make_shared<int>();
     lifetimes.push_back(lifetime);
     if (lifetimes.size() == 1) {
       standard(catalog, state, context);
@@ -577,7 +577,7 @@ FED_TEST(CatalogDetachReleasesWhatConnectionsBorrowed) {
   world.Install(t);
   world.discover = [&](FederationCatalog &catalog, FederationCatalog::DiscoveredState &state,
                        optional_ptr<ClientContext>) {
-    auto lifetime = std::make_shared<int>(lifetimes.size());
+    auto lifetime = std::make_shared<int>();
     lifetimes.push_back(lifetime);
     AddTable(catalog, state, TableSpec{"main", "t", "id INTEGER"});
     catalog.GetOrCreateSchema(state, "main").SetLazyLoader([lifetime](ClientContext &, FederationSchema &) {});
@@ -634,7 +634,7 @@ FED_TEST(CatalogTransactionsKeepEveryGenerationPastThePinnedWindow) {
   world.Install(t);
   world.discover = [&](FederationCatalog &catalog, FederationCatalog::DiscoveredState &state,
                        optional_ptr<ClientContext>) {
-    auto lifetime = std::make_shared<int>(lifetimes.size());
+    auto lifetime = std::make_shared<int>();
     lifetimes.push_back(lifetime);
     AddTable(catalog, state, TableSpec{"main", "t", "id INTEGER"});
     catalog.GetOrCreateSchema(state, "main").SetLazyLoader([lifetime](ClientContext &, FederationSchema &) {});

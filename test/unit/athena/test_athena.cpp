@@ -566,7 +566,7 @@ FED_TEST(AthenaOutputLocationHasNoPathBesidesTheAttachOption) {
   FedTestDB t;
   MockAthena athena(t);
   const string attach = "ATTACH 'athena://us-east-1' AS bad (TYPE athena, OutputLocation 's3://mine/')";
-  for (const string statement : {"PREPARE attach_it AS " + attach, string("EXECUTE attach_it"), "EXPLAIN " + attach}) {
+  for (const string &statement : {"PREPARE attach_it AS " + attach, string("EXECUTE attach_it"), "EXPLAIN " + attach}) {
     Check(t.con.Query(statement)->HasError() && t.http->Requests().empty(),
           statement + " fails without a request, so it is no path for a client location");
   }

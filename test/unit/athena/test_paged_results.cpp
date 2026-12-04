@@ -29,14 +29,6 @@ struct PagedFixture : AttachedWorkGroup {
   }
 };
 
-string PlainTextPage(const duckdb::vector<string> &lines, const duckdb::vector<MockColumnInfo> &columns) {
-  duckdb::vector<string> rows;
-  for (auto &line : lines) {
-    rows.push_back(MockAthena::JsonRow({line}, {}, false));
-  }
-  return MockAthena::QueryResultsPage(rows, columns);
-}
-
 }  // namespace
 
 FED_TEST(PagedForcedAthenaQueryReadsTypedRowsInPages) {
