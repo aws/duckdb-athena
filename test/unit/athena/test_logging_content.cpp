@@ -54,11 +54,33 @@ FED_TEST(LoggingOmitsLiteralsFromDialectRefusals) {
   AttachedWorkGroup f(true);
   TraceLogging(f.t);
   const string literal = "340282366920938463463374607431768211455";
-  CheckEq(f.t.Scalar("SELECT " + literal + "::UHUGEINT FROM ath.sales.orders LIMIT 1"), literal,
-          "a lossy dialect literal remains local and evaluates unchanged");
+  CheckEq(f.t.Scalar("SELECT count(*) FROM ath.sales.orders WHERE ath.sales.orders.id > 0 AND CAST(id AS UHUGEINT) < " +
+                     literal),
+          "3", "a declined statement carrying a literal answers locally");
   const auto logs = ExtensionLogs(f.t);
-  Check(AnyContains(logs, "pushdown declined"), "the dialect refusal remains observable");
+  Check(AnyContains(logs, "pushdown declined on ath: a column reference beginning with the catalog name"),
+        "the refusal names the construct");
   Check(!AnyContains(logs, literal), "the dialect refusal omits the literal value");
+  CheckEq(f.t.Scalar("SELECT count(*) FROM ath.sales.orders WHERE CAST(id AS UHUGEINT) < " + literal), "3",
+          "a shipped statement carrying the literal answers through the source");
+  Check(!AnyContains(ExtensionLogs(f.t), literal), "the shipped statement's diagnostics omit the literal too");
+}
+
+FED_TEST(LoggingOmitsLiteralsAndFieldNamesFromLossyTypeRefusals) {
+  AttachedWorkGroup f(true);
+  TraceLogging(f.t);
+  const string bits = "101101001011";
+  CheckEq(f.t.Scalar("SELECT B'" + bits + "' FROM ath.sales.orders LIMIT 1"), bits, "a BIT literal stays local");
+  CheckEq(f.t.Scalar("SELECT TIMETZ '07:08:09+03' FROM ath.sales.orders LIMIT 1"), "07:08:09+03",
+          "a TIMETZ value keeps its offset");
+  CheckEq(f.t.Scalar("SELECT CAST(NULL AS STRUCT(\"" + PRIVATE_VALUE + "\" BIT)) FROM ath.sales.orders LIMIT 1"),
+          "NULL", "a nested BIT type stays local");
+  const auto logs = ExtensionLogs(f.t);
+  Check(AnyContains(logs, "pushdown declined on ath: a BIT literal") &&
+            AnyContains(logs, "pushdown declined on ath: a CAST to BIT or TIMETZ"),
+        "the type refusals name their constructs: " + Joined(LogLines(f.t, "Athena query: pushdown declined")));
+  Check(!AnyContains(logs, bits) && !AnyContains(logs, "07:08:09+03") && !AnyContains(logs, PRIVATE_VALUE),
+        "the refusal does not log literals or nested field names");
 }
 
 FED_TEST(LoggingOmitsServiceMessagesDuringRetriesAndFailures) {

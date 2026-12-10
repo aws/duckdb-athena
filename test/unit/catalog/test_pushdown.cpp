@@ -396,7 +396,7 @@ FED_TEST(PushdownSettingRefusesWritesWhoseQueryReadsTheSource) {
   auto lines = LogLines(s.t, "Athena query: pushdown declined");
   Check(lines.size() == refused.size() &&
             std::all_of(lines.begin(), lines.end(),
-                        [](const string &line) { return line == "Athena query: pushdown declined on d"; }),
+                        [](const string &line) { return Contains(line, "Athena query: pushdown declined on d: "); }),
         "each refused statement leaves one decline line naming the catalog: " + Joined(lines));
   Check(s.world.Shipped().size() == s.shipped && s.world.Fragments().size() == s.fragments, "and nothing was sent");
 }

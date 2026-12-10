@@ -280,16 +280,18 @@ FED_TEST(StatementAthenaQueryTimeTravelTextIsUnchanged) {
 
 FED_TEST(StatementDeclinedConstructKeepsTheStatementLocal) {
   StatementFixture f;
-  const string lossy = "SELECT count(md5_number(name)) FROM ath.sales.orders WHERE id > 1";
-  CheckEq(f.t.Scalar(lossy), "2", "the statement answers locally");
+  const string declined = "SELECT count(*) FROM ath.sales.orders WHERE ath.sales.orders.id > 1";
+  CheckEq(f.t.Scalar(declined), "2", "the statement answers locally");
   auto lines = LogLines(f.t, "Athena query: pushdown declined");
-  Check(lines.size() == 1 && Contains(lines[0], "Athena query: pushdown declined on ath"),
-        "one decline line names the catalog without the construct: " + Joined(lines));
+  CheckEq(Joined(lines),
+          "Athena query: pushdown declined on ath: a column reference beginning with the catalog name; use a distinct "
+          "table alias to preserve STRUCT field binding",
+          "one decline line names the catalog and the construct");
   CheckExecutions(f.athena, 1, "one whole-table data execution per statement");
   Check(!Contains(f.athena.LastQuery(), "count"), "the aggregate is not shipped: " + f.athena.LastQuery());
-  f.t.Query("PREPARE lossy AS " + lossy);
+  f.t.Query("PREPARE declined AS " + declined);
   CheckExecutions(f.athena, 1, "PREPARE binds from the catalog and submits nothing");
-  CheckEq(f.t.Scalar("EXECUTE lossy"), "2", "an EXECUTE of the declined statement answers locally");
+  CheckEq(f.t.Scalar("EXECUTE declined"), "2", "an EXECUTE of the declined statement answers locally");
   CheckEq(std::to_string(LogLines(f.t, "Athena query: pushdown declined").size()), "3",
           "PREPARE and EXECUTE each decline once");
   CheckExecutions(f.athena, 2, "and the EXECUTE submits its whole-table execution at scan");

@@ -1,7 +1,6 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-#include "duckdb/common/enum_util.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/query_node/cte_node.hpp"
@@ -30,37 +29,35 @@ string Refusal(const string& sql) { return ATHENA_DIALECT_V4.refusal(*ParseAthen
 
 }
 
-FED_TEST(AthenaDialectRefusesATableRefSample) {
+FED_TEST(AthenaDialectAcceptsATableRefSample) {
   auto node = ParseAthenaNode("SELECT x FROM db.t");
-  CheckEq(ATHENA_DIALECT_V4.refusal(*node, ATHENA_CATALOG), "", "the select without a sample is accepted");
   node->Cast<SelectNode>().from_table->sample = make_uniq<SampleOptions>();
-  CheckEq(ATHENA_DIALECT_V4.refusal(*node, ATHENA_CATALOG), "TABLESAMPLE", "a TABLESAMPLE on the table ref refuses");
+  CheckEq(ATHENA_DIALECT_V4.refusal(*node, ATHENA_CATALOG), "", "a TABLESAMPLE on the table ref is accepted");
 }
 
-FED_TEST(AthenaDialectConstructedNodes) {
+FED_TEST(AthenaDialectAcceptsConstructedNodes) {
   auto legacy = ParseAthenaNode("SELECT x FROM db.t");
   legacy->modifiers.push_back(make_uniq<LegacyLimitPercentModifier>());
-  CheckEq(ATHENA_DIALECT_V4.refusal(*legacy, ATHENA_CATALOG), "a percentage LIMIT",
-          "a legacy LIMIT percent modifier refuses as the percentage LIMIT it is");
+  CheckEq(ATHENA_DIALECT_V4.refusal(*legacy, ATHENA_CATALOG), "", "a legacy LIMIT percent modifier is accepted");
   CTENode cte;
-  CheckEq(ATHENA_DIALECT_V4.refusal(cte, ATHENA_CATALOG), EnumUtil::ToChars<QueryNodeType>(QueryNodeType::CTE_NODE),
-          "a bare CTE node refuses, named by its type");
+  CheckEq(ATHENA_DIALECT_V4.refusal(cte, ATHENA_CATALOG), "", "a bare CTE node is accepted");
   auto delim = ParseAthenaNode("SELECT x FROM db.t");
   delim->Cast<SelectNode>().from_table = make_uniq<DelimGetRef>(vector<LogicalType>());
-  CheckEq(ATHENA_DIALECT_V4.refusal(*delim, ATHENA_CATALOG),
-          EnumUtil::ToChars<TableReferenceType>(TableReferenceType::DELIM_GET),
-          "a table ref kind no SQL spells refuses, named by its kind");
+  CheckEq(ATHENA_DIALECT_V4.refusal(*delim, ATHENA_CATALOG), "", "a table ref kind no SQL spells is accepted");
 }
 
 FED_TEST(AthenaDialectNamesTheRefusedConstruct) {
   CheckEq(Refusal("SELECT x FROM db.t"), "", "an accepted node has no refusal");
-  CheckEq(Refusal("WITH c AS (SELECT CAST(1 AS BIT) AS b), m AS MATERIALIZED (SELECT 1) SELECT x FROM c, m"),
-          "CAST to BIT", "the first refusal wins");
+  CheckEq(Refusal("WITH c AS (SELECT * FROM (SHOW TABLES)) SELECT * FROM c, read_csv('ids.csv')"),
+          "a SHOW, DESCRIBE or SUMMARIZE", "the first refusal wins");
 }
 
 FED_TEST(AthenaDialectTypeExpressions) {
-  TypeExpression lossy(string("BIT"), vector<unique_ptr<ParsedExpression>>());
-  CheckEq(ATHENA_DIALECT_V4.expression_refusal(lossy, ATHENA_CATALOG), "the type BIT", "a BIT type expression refuses");
-  TypeExpression plain(string("INTEGER"), vector<unique_ptr<ParsedExpression>>());
-  CheckEq(ATHENA_DIALECT_V4.expression_refusal(plain, ATHENA_CATALOG), "", "an INTEGER type expression is accepted");
+  TypeExpression integer(string("UHUGEINT"), vector<unique_ptr<ParsedExpression>>());
+  CheckEq(ATHENA_DIALECT_V4.expression_refusal(integer, ATHENA_CATALOG), "", "UHUGEINT stays eligible");
+  TypeExpression bit(string("BIT"), vector<unique_ptr<ParsedExpression>>());
+  CheckEq(ATHENA_DIALECT_V4.expression_refusal(bit, ATHENA_CATALOG), "a BIT or TIMETZ type", "a BIT type stays local");
+  TypeExpression timetz(string("TIMETZ"), vector<unique_ptr<ParsedExpression>>());
+  CheckEq(ATHENA_DIALECT_V4.expression_refusal(timetz, ATHENA_CATALOG), "a BIT or TIMETZ type",
+          "a TIMETZ type stays local");
 }

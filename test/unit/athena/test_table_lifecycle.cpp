@@ -21,6 +21,9 @@ namespace {
 
 const char ORDERS[] = "SELECT count(*) FROM ath.sales.orders";
 const char RETURNS[] = "SELECT id FROM ath.sales.returns";
+const char QUALIFIED_COLUMN_DECLINE[] =
+    "Athena query: pushdown declined on ath: a column reference beginning with the catalog name; use a distinct table "
+    "alias to preserve STRUCT field binding";
 
 struct LoadedSales {
   explicit LoadedSales(const std::function<void(MockAthena &)> &prepare = nullptr) : athena(t) {
@@ -461,28 +464,27 @@ FED_TEST(TableLifecycleAParameterizedUnionDeclinedBesideALocalSiblingLogsEachDec
   CheckEq(rows, "2", "a union of a local table function and a parameterized read of a new table answers first time");
   idx_t table_function_declines = 0;
   for (const auto &line : LogLines(f.t, "Athena query: pushdown declined")) {
-    table_function_declines += line == "Athena query: pushdown declined on ath";
+    table_function_declines += line == "Athena query: pushdown declined on ath: a table function in FROM";
   }
   CheckEq(std::to_string(table_function_declines), "1",
           "the decline the first plan never reached is logged once by the plan after the admission");
   f.athena.AddTable("sales", Table("credits", {{"id", "bigint"}}), "SELECT 9::BIGINT AS id");
   auto listed_first = f.t.con.Query(
-      "SELECT count(*) FROM (SELECT id FROM ath.sales.orders TABLESAMPLE 100% UNION ALL SELECT id FROM "
+      "SELECT count(*) FROM (SELECT id FROM ath.sales.orders WHERE ath.sales.orders.id > 0 UNION ALL SELECT id FROM "
       "ath.sales.credits WHERE id = $1)",
       duckdb::Value::BIGINT(9));
   const auto more = listed_first->HasError() ? listed_first->GetError() : Joined(RenderRows(*listed_first));
-  CheckEq(more, "4", "a union whose listed side the dialect refuses beside a new table answers first time");
-  idx_t sample_declines = 0;
+  CheckEq(more, "4", "a union whose listed side the catalog refuses beside a new table answers first time");
+  idx_t listed_declines = 0;
   for (const auto &line : LogLines(f.t, "Athena query: pushdown declined")) {
-    sample_declines += line == "Athena query: pushdown declined on ath";
+    listed_declines += line == QUALIFIED_COLUMN_DECLINE;
   }
-  CheckEq(std::to_string(sample_declines - table_function_declines), "1",
-          "the second statement adds one decline line for its catalog");
+  CheckEq(std::to_string(listed_declines), "1", "the second statement adds one decline line for its catalog");
 }
 
 FED_TEST(TableLifecycleBindingAloneTwiceLogsTheDeclineEachTime) {
   LoadedSales f;
-  const string sql = "SELECT count(*) FROM ath.sales.orders TABLESAMPLE 100%";
+  const string sql = "SELECT count(*) FROM ath.sales.orders WHERE ath.sales.orders.id > 0";
   for (idx_t round = 0; round < 2; round++) {
     auto signature = f.t.con.context->BindStatement(std::move(f.t.con.ExtractStatements(sql)[0]));
     CheckEq(signature.names.size() == 1 ? signature.names[0].GetIdentifierName() : "", "count_star()",
@@ -490,7 +492,7 @@ FED_TEST(TableLifecycleBindingAloneTwiceLogsTheDeclineEachTime) {
   }
   idx_t declines = 0;
   for (const auto &line : LogLines(f.t, "Athena query: pushdown declined")) {
-    declines += line == "Athena query: pushdown declined on ath";
+    declines += line == QUALIFIED_COLUMN_DECLINE;
   }
   CheckEq(std::to_string(declines), "2", "each bind alone logs the decline it meets, as a run of its own would");
 }
@@ -888,27 +890,27 @@ FED_TEST(TableLifecycleAParameterizedRunOverANewTableWithPushdownOffReadsThrough
   Check(!Contains(athena.LastQuery(), "count(*)"), "through a scan of the table: " + athena.LastQuery());
   idx_t declines = 0;
   for (const auto &line : LogLines(t, "Athena query: pushdown declined")) {
-    declines += line == "Athena query: pushdown declined on ath";
+    declines += line == "Athena query: pushdown declined on ath: athena_enable_remote_pushdown = false at ATTACH";
   }
   CheckEq(std::to_string(declines - declines_before), "1",
           "the opt-out declined the statement, logged once by the plan that ran");
   CheckEq(fedtest::Fetches(athena), "1", "after one read");
 }
 
-FED_TEST(TableLifecycleAParameterizedReadTheDialectRefusesOverANewTableRunsLocallyFirstTime) {
+FED_TEST(TableLifecycleAParameterizedReadTheCatalogRefusesOverANewTableRunsLocallyFirstTime) {
   LoadedSales f;
   f.Appears("returns");
   auto result =
-      f.t.con.Query("SELECT count(*) FROM ath.sales.returns TABLESAMPLE 100% WHERE id = $1", duckdb::Value::BIGINT(9));
+      f.t.con.Query("SELECT count(*) FROM ath.sales.returns WHERE ath.sales.returns.id = $1", duckdb::Value::BIGINT(9));
   Check(!result->HasError() && Joined(RenderRows(*result)) == "1",
-        "a read the dialect refuses, run with a parameter value over a table created after the listing, answers first "
+        "a read the catalog refuses, run with a parameter value over a table created after the listing, answers first "
         "time: " +
             result->GetError());
   idx_t declines = 0;
   for (const auto &line : LogLines(f.t, "Athena query: pushdown declined")) {
-    declines += line == "Athena query: pushdown declined on ath";
+    declines += line == QUALIFIED_COLUMN_DECLINE;
   }
-  CheckEq(std::to_string(declines), "1", "the dialect declined the sample, logged once by the plan that ran");
+  CheckEq(std::to_string(declines), "1", "the catalog declined the qualified column, logged once by the plan that ran");
   Check(!Contains(f.athena.LastQuery(), "count(*)"),
         "so the table was read through a scan and counted locally: " + f.athena.LastQuery());
   CheckEq(f.Fetches(), "1", "after one read");

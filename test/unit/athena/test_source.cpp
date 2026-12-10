@@ -914,6 +914,7 @@ FED_TEST(SourceUnmappedGlueColumnIsTextUnderTheAttachDatabase) {
 FED_TEST(SourceCteNamedLikeATableOfTheMainDatabaseIsNotWrapped) {
   FedTestDB t;
   MockAthena athena(t);
+  t.Query("CALL enable_logging('athena')");
   auto rowed = Table("rowed", {{"id", "int"}, {"s", "row(a int)"}});
   athena.AddTable("main", rowed, "SELECT 1 AS id, {'a': 1} AS s");
   auto typed = Table("typed", {{"id", "int"}, {"s", "string"}});
@@ -928,6 +929,12 @@ FED_TEST(SourceCteNamedLikeATableOfTheMainDatabaseIsNotWrapped) {
   t.Query("USE ath");
   CheckEq(Joined(t.Rows("WITH rowed AS (SELECT id, s FROM rowed WHERE id = 1) SELECT s, typeof(s) FROM rowed")),
           "{'a': 1}|VARCHAR", "a CTE's own body still names the table, which keeps reading as text");
+  CheckEq(t.Scalar("WITH rowed AS (SELECT 1 AS id) SELECT count(*) FROM ath.rowed"), "1",
+          "a two-part name shadowed by a CTE still answers");
+  const auto declined = Joined(LogLines(t, "Athena query: pushdown declined"));
+  Check(Contains(declined, "pushdown declined on ath: a CTE named like a table of the catalog") &&
+            !Contains(declined, "rowed"),
+        "the decline names the construct, never the table: " + declined);
   CheckEq(Joined(t.Rows("WITH a AS (SELECT id, s FROM rowed), rowed AS (SELECT 1 AS id, 5 AS s) SELECT s, typeof(s) "
                         "FROM a")),
           "{'a': 1}|VARCHAR", "as does an earlier sibling's body, which cannot see the later CTE");
@@ -1379,17 +1386,28 @@ FED_TEST(SourceUnreportedEngineVersionRefused) {
 
 FED_TEST(SourceLogsTheConstructThatDeclinedPushdown) {
   AthenaFixture f;
+  f.athena.AddTable("sales", Table("structs", {{"id", "bigint"}, {"s", "struct<n:int>"}}),
+                    "SELECT 1::BIGINT AS id, {'n': 7} AS s");
   f.t.Query("CALL enable_logging('athena')");
-  CheckEq(f.t.Scalar("SELECT count(*) FROM ath.sales.orders TABLESAMPLE 100%"), "3",
-          "the sampled statement answers through the table scan");
-  auto lines = LogLines(f.t, "Athena query: pushdown declined");
-  Check(lines.size() == 1 && Contains(lines[0], "Athena query: pushdown declined on ath"),
-        "the declined catalog is logged without the construct: " + Joined(lines));
-  CheckEq(f.t.Scalar("SELECT count(md5_number(name)) FROM ath.sales.orders"), "3",
-          "a statement with a lossy function answers through the table scan");
-  lines = LogLines(f.t, "Athena query: pushdown declined");
-  Check(lines.size() == 2 && Contains(lines[1], "Athena query: pushdown declined on ath"),
-        "the expression gate logs the declined catalog: " + Joined(lines));
+  CheckEq(f.t.Scalar("SELECT ath.sales.structs.s.n FROM ath.sales.structs"), "7",
+          "a column reference qualified down to the catalog and into a struct field answers through the table scan");
+  const auto first = LogLines(f.t, "Athena query: pushdown declined");
+  Check(!first.empty() && Contains(first[0],
+                                   "Athena query: pushdown declined on ath: a column reference qualified "
+                                   "down to the catalog and into a struct field"),
+        "the expression gate logs the construct: " + Joined(first));
+  CheckEq(f.t.Scalar("SELECT count(*) FROM ath.sales.orders WHERE ath.sales.orders.id > 1"), "2",
+          "a column reference beginning with the catalog name answers through the table scan");
+  const auto lines = LogLines(f.t, "Athena query: pushdown declined");
+  Check(lines.size() == first.size() + 1 &&
+            Contains(lines.back(),
+                     "Athena query: pushdown declined on ath: a column reference beginning with the "
+                     "catalog name"),
+        "the node gate logs the construct once: " + Joined(lines));
+  for (auto &submission : f.athena.Submissions()) {
+    Check(!Contains(submission.query, ".n") && !Contains(submission.query, "count"),
+          "only reads of the table reached the source: " + submission.query);
+  }
 }
 
 FED_TEST(SourceColumnDataRefIsDeclined) {
@@ -1410,8 +1428,8 @@ FED_TEST(SourceColumnDataRefIsDeclined) {
   Check(rows && rows->size() == 2 && rows->GetValue(1, 0).ToString() == "L1" && rows->GetValue(1, 1).ToString() == "L3",
         "a join onto in-memory rows answers locally: " + result->ToString());
   auto lines = LogLines(f.t, "Athena query: pushdown declined");
-  Check(lines.size() == 1 && Contains(lines[0], "Athena query: pushdown declined on ath"),
-        "the walker logs the declined catalog: " + Joined(lines));
+  CheckEq(Joined(lines), "Athena query: pushdown declined on ath: in-memory rows",
+          "the walker logs the declined construct");
   auto submissions = f.athena.Submissions();
   Check(submissions.size() == 1 && !Contains(submissions[0].query, "ColumnDataCollection"),
         "only the remote data query reached the source");
@@ -1433,30 +1451,120 @@ FED_TEST(SourceAppendedRowsAreDeclined) {
                      "the catalog declined it, which a pushdown declined log line reports after CALL enable_logging("),
         "the appended rows stay local and the refusal points at the log line: " + error);
   auto lines = LogLines(f.t, "Athena query: pushdown declined");
-  Check(lines.size() == 1 && Contains(lines[0], "Athena query: pushdown declined on ath"),
-        "the walker logs the declined catalog without appended rows: " + Joined(lines));
+  CheckEq(Joined(lines), "Athena query: pushdown declined on ath: in-memory rows",
+          "the walker logs the declined construct without appended rows");
   Check(f.athena.Submissions().empty(), "nothing reached the source: " + f.athena.LastQuery());
 }
 
-FED_TEST(SourceFoldedLossyConstantIsDeclined) {
+namespace {
+
+struct ShippedConstruct {
+  const char *construct;
+  const char *sql;
+  const char *wire;
+  const char *answer;
+};
+
+const ShippedConstruct SHIPPED_CONSTRUCTS[] = {
+    {"USING SAMPLE", "SELECT count(*) FROM ath.sales.orders USING SAMPLE 100%", "USING SAMPLE", "3"},
+    {"TABLESAMPLE", "SELECT count(*) FROM ath.sales.orders TABLESAMPLE 100%", "TABLESAMPLE", "3"},
+    {"a percentage LIMIT", "SELECT count(*) FROM (SELECT id FROM ath.sales.orders LIMIT 100%)", "%", "3"},
+    {"a percentage LIMIT with OFFSET", "SELECT count(*) FROM (SELECT id FROM ath.sales.orders LIMIT 100% OFFSET 1)",
+     "% OFFSET 1", "2"},
+    {"a CTE materialization hint", "WITH c AS MATERIALIZED (SELECT id FROM ath.sales.orders) SELECT count(*) FROM c",
+     "MATERIALIZED", "3"},
+    {"a CTE materialization hint",
+     "WITH c AS NOT MATERIALIZED (SELECT id FROM ath.sales.orders) SELECT count(*) FROM c", "NOT MATERIALIZED", "3"},
+    {"ASOF JOIN", "SELECT count(*) FROM ath.sales.orders AS a ASOF JOIN ath.sales.orders AS b ON a.id >= b.id", "ASOF",
+     "3"},
+    {"POSITIONAL JOIN", "SELECT count(*) FROM ath.sales.orders AS a POSITIONAL JOIN ath.sales.orders AS b",
+     "POSITIONAL JOIN", "3"},
+    {"CAST to UHUGEINT", "SELECT CAST(CAST(5 AS UHUGEINT) + 1 AS VARCHAR) FROM ath.sales.orders LIMIT 1", "UHUGEINT",
+     "6"},
+    {"the literal",
+     "SELECT CAST(340282366920938463463374607431768211455 - CAST(id AS UHUGEINT) AS VARCHAR) FROM ath.sales.orders "
+     "WHERE id = 3",
+     "340282366920938463463374607431768211455", "340282366920938463463374607431768211452"},
+    {"md5_number()", "SELECT count(*) FROM ath.sales.orders WHERE md5_number(name) IS NOT NULL", "md5_number(", "3"},
+};
+
+}
+
+FED_TEST(SourceLossyExpressionsStayLocalAcrossResultRoutes) {
+  const struct {
+    const char *construct;
+    const char *sql;
+    const char *answer;
+  } expressions[] = {
+      {"TIMETZ", "SELECT TIMETZ '07:08:09+03' FROM ath.sales.orders LIMIT 1", "07:08:09+03"},
+      {"BIT cast", "SELECT CAST(repeat('1', id::INTEGER) AS BIT) FROM ath.sales.orders WHERE id = 3", "111"},
+      {"BIT literal", "SELECT B'1001' FROM ath.sales.orders LIMIT 1", "1001"},
+      {"bitstring", "SELECT bitstring('10', 4) FROM ath.sales.orders LIMIT 1", "0010"},
+      {"bitstring_agg", "SELECT bitstring_agg(id, 1, 3) FROM ath.sales.orders", "111"},
+      {"TIMETZ null", "SELECT CAST(NULL AS TIMETZ) FROM ath.sales.orders LIMIT 1", "NULL"},
+      {"BIT null", "SELECT CAST(NULL AS BIT) FROM ath.sales.orders LIMIT 1", "NULL"},
+  };
+  for (const char *fetcher : {"auto", "GetQueryResults"}) {
+    AthenaFixture f;
+    f.t.Query("SET athena_result_fetcher = '" + string(fetcher) + "'");
+    f.t.Query("CALL enable_logging('athena')");
+    for (const auto &c : expressions) {
+      const string label = string(fetcher) + ": " + c.construct;
+      CheckEq(f.t.Scalar(c.sql), c.answer, label + " preserves the value");
+      f.t.Query("PREPARE local_value AS " + string(c.sql));
+      CheckEq(f.t.Scalar("EXECUTE local_value"), c.answer, label + " stays local when prepared");
+      CheckEq(f.t.Scalar("EXECUTE local_value"), c.answer, label + " stays local on repeated execution");
+      f.t.Query("DEALLOCATE local_value");
+    }
+    f.t.Query("CREATE TABLE zoned_literal AS SELECT TIMETZ '07:08:09+03' AS t FROM ath.sales.orders LIMIT 1");
+    CheckEq(Joined(f.t.Rows("SELECT typeof(t), t FROM zoned_literal")), "TIME WITH TIME ZONE|07:08:09+03",
+            string(fetcher) + ": CTAS preserves the type and offset");
+    for (const auto &submission : f.athena.Submissions()) {
+      Check(!Contains(submission.query, "TIMETZ") && !Contains(submission.query, "BIT") &&
+                !Contains(submission.query, "bitstring"),
+            string(fetcher) + ": only the table scan is shipped: " + submission.query);
+    }
+    Check(!LogLines(f.t, "Athena query: pushdown declined").empty(), "the type refusal is logged");
+    Check(string(fetcher) == "auto" ? !f.athena.StreamGets().empty() : f.athena.Count("GetQueryResults") > 0,
+          string(fetcher) + ": the table scan uses the selected result route");
+  }
+}
+
+FED_TEST(SourceAthenaRejectionOfAShippedConstructReachesTheCallerOnce) {
+  AthenaFixture f;
+  f.athena.force_state = "FAILED";
+  f.athena.force_reason = "SYNTAX_ERROR: line 1:40: mismatched input 'SAMPLE'";
+  const auto before = f.athena.Submissions().size();
+  const auto error = f.t.QueryError("SELECT count(*) FROM ath.sales.orders USING SAMPLE 100%");
+  Check(Contains(error, f.athena.force_reason) && f.athena.Submissions().size() == before + 1,
+        "Athena's rejection of a shipped construct reaches the caller after one submission: " + error);
+}
+
+FED_TEST(SourceFormerlyRefusedConstructsShipWhole) {
   AthenaFixture f;
   f.t.Query("CALL enable_logging('athena')");
-  CheckEq(f.t.Scalar("SELECT CAST('10:00:00+05' AS TIMETZ) AS t FROM ath.sales.orders LIMIT 1"), "10:00:00+05",
-          "a column-free TIMETZ constant keeps its offset, so the statement ran locally");
-  CheckEq(f.t.Scalar("SELECT CAST(5 AS UHUGEINT) + 1 AS u FROM ath.sales.orders LIMIT 1"), "6",
-          "a column-free UHUGEINT constant answers locally");
-  CheckEq(f.t.Scalar("SELECT bitstring('101', 4) AS b FROM ath.sales.orders LIMIT 1"), "0101",
-          "a column-free BIT constant answers locally");
-  auto lines = LogLines(f.t, "Athena query: pushdown declined");
-  Check(lines.size() == 3 && Contains(lines[0], "Athena query: pushdown declined on ath") &&
-            Contains(lines[1], "Athena query: pushdown declined on ath") &&
-            Contains(lines[2], "Athena query: pushdown declined on ath"),
-        "each declined constant logs its catalog without the literal: " + Joined(lines));
-  for (auto &submission : f.athena.Submissions()) {
-    Check(!Contains(submission.query, "UHUGEINT") && !Contains(submission.query, "TIMETZ") &&
-              !Contains(submission.query, "bitstring") && !Contains(submission.query, "B'"),
-          "only the whole-table read reached the source: " + submission.query);
+  const auto data_statements = [&] { return f.athena.Submissions().size() - f.athena.MetadataQueryCount(); };
+  for (const auto &c : SHIPPED_CONSTRUCTS) {
+    const auto before = data_statements();
+    CheckEq(f.t.Scalar(c.sql), c.answer, string(c.construct) + " answers through the shipped statement");
+    const auto wire = f.athena.LastQuery();
+    Check(data_statements() == before + 1 && Contains(wire, c.wire), string(c.construct) + " ships whole as " +
+                                                                         std::to_string(data_statements() - before) +
+                                                                         " data statement: " + wire);
   }
+  CheckEq(Joined(LogLines(f.t, "Athena query: pushdown declined")), "", "nothing was declined");
+}
+
+FED_TEST(SourceATableFunctionNamedLikeABuiltinBindsTheSessionMacro) {
+  AthenaFixture f;
+  f.t.Query("CALL enable_logging('athena')");
+  f.t.Query("CREATE MACRO range(n) AS TABLE SELECT 1 AS r");
+  CheckEq(f.t.Scalar("SELECT count(*) FROM ath.sales.orders, range(3)"), "3",
+          "the one-row session macro binds instead of the source's builtin");
+  Check(!Contains(f.athena.LastQuery(), "range"),
+        "the table function never reaches the source: " + f.athena.LastQuery());
+  CheckEq(Joined(LogLines(f.t, "Athena query: pushdown declined")),
+          "Athena query: pushdown declined on ath: a table function in FROM", "the table function declines pushdown");
 }
 
 FED_TEST(SourceFailedFragmentReportsReason) {
@@ -3087,11 +3195,14 @@ FED_TEST(SourceNearestJoinsAreNotPushedSoTheirRankingSubqueriesScan) {
     athena.AddTable("sales", Table("w2", {{"id", "int"}}), "SELECT 3 AS id UNION ALL SELECT 7");
     athena.AddTable("sales", IcebergTableListedWithoutColumns("nested"), LIST_12_FILL);
   });
+  c.t.Query("CALL enable_logging('athena')");
   const std::string sql =
       "SELECT b.id FROM ath.sales.w a INNER JOIN ath.sales.w2 b NEAREST 1 BY DISTANCE abs(a.id - b.id - (SELECT "
       "length(li) FROM ath.sales.nested)) ORDER BY 1";
   const auto cold = Joined(c.t.Rows(sql));
   CheckEq(cold, "3;3", "the ranking distance uses the text length of the nested column");
+  Check(Contains(Joined(LogLines(c.t, "Athena query: pushdown declined")), "pushdown declined on ath: NEAREST JOIN"),
+        "the decline names the join kind: " + Joined(LogLines(c.t, "Athena query: pushdown declined")));
   Check(!Contains(SubmittedQueries(c.athena), "NEAREST") && !Contains(SubmittedQueries(c.athena), "length(") &&
             Contains(SubmittedQueries(c.athena), "FROM sales.nested"),
         "a NEAREST join is not pushed whole on this engine, so the cold table is read through its own scan: " +

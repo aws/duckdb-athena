@@ -3,7 +3,6 @@
 
 #include <string_view>
 
-#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
@@ -13,7 +12,9 @@
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
+#include "duckdb/parser/parsed_data/copy_info.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/query_node/copy_query_node.hpp"
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/query_node/set_operation_node.hpp"
@@ -21,6 +22,7 @@
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/tableref/expressionlistref.hpp"
 #include "duckdb/parser/tableref/joinref.hpp"
+#include "duckdb/parser/tableref/pivotref.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "source/dialect/athena_dialect.hpp"
 #include "source/dialect/dialect.hpp"
@@ -29,17 +31,13 @@ namespace duckdb {
 
 namespace {
 
-constexpr std::string_view LOSSY_TYPE_NAMES[] = {"TIMETZ",   "TIME WITH TIME ZONE", "UHUGEINT", "UINT128", "BIT",
-                                                 "BITSTRING"};
+constexpr std::string_view LOSSY_TYPE_NAMES[] = {"TIMETZ", "TIME WITH TIME ZONE", "BIT", "BITSTRING"};
 
-constexpr std::string_view LOSSY_TYPE_PRODUCERS[] = {"get_current_time", "bitstring", "bitstring_agg", "md5_number"};
+constexpr std::string_view LOSSY_TYPE_PRODUCERS[] = {"get_current_time", "bitstring", "bitstring_agg"};
 
 constexpr std::string_view CURRENT_TIME_NAME = "current_time";
 
-constexpr idx_t UHUGEINT_LITERAL_MIN_DIGITS = 39;
 constexpr idx_t CATALOG_QUALIFIED_COLUMN_NAMES = 4;
-
-constexpr const char* PERCENTAGE_LIMIT = "a percentage LIMIT";
 
 constexpr const char* NO_PUSHDOWN_DIALECT = "an engine without a pushdown dialect";
 
@@ -63,18 +61,6 @@ bool IsOrContainsLossyType(const TypeExpression& type) {
     }
   }
   return false;
-}
-
-bool LiteralBindsToLossyType(const Literal& literal) {
-  switch (literal.kind) {
-    case LiteralKind::BIT:
-      return true;
-    case LiteralKind::INTEGER:
-      return !literal.text.empty() && literal.text[0] != '-' && literal.text.size() >= UHUGEINT_LITERAL_MIN_DIGITS &&
-             literal.ToValue().type().id() == LogicalTypeId::UHUGEINT;
-    default:
-      return false;
-  }
 }
 
 class V4Walker {
@@ -133,26 +119,12 @@ class V4Walker {
     }
   }
 
-  void WalkCtes(const QueryNode& node) {
-    for (const auto& entry : node.cte_map.map) {
-      if (entry.second->materialized != CTEMaterialize::CTE_MATERIALIZE_DEFAULT) {
-        return Refuse("a CTE materialization hint");
-      }
-      WalkOptionalNode(entry.second->query_node);
-    }
-  }
-
   void WalkModifier(const ResultModifier& modifier) {
     switch (modifier.type) {
-      case ResultModifierType::LIMIT_MODIFIER: {
-        auto& limit = modifier.Cast<LimitModifier>();
-        if (limit.limit_type == LimitValueType::PERCENTAGE) {
-          return Refuse(PERCENTAGE_LIMIT);
-        }
-        WalkOptional(limit.limit);
-        WalkOptional(limit.offset);
+      case ResultModifierType::LIMIT_MODIFIER:
+        WalkOptional(modifier.Cast<LimitModifier>().limit);
+        WalkOptional(modifier.Cast<LimitModifier>().offset);
         break;
-      }
       case ResultModifierType::ORDER_MODIFIER:
         for (const auto& order : modifier.Cast<OrderModifier>().orders) {
           WalkOptional(order.expression);
@@ -163,17 +135,12 @@ class V4Walker {
           WalkOptional(target);
         }
         break;
-      case ResultModifierType::LEGACY_LIMIT_PERCENT_MODIFIER:
-        return Refuse(PERCENTAGE_LIMIT);
       default:
-        return Refuse(EnumUtil::ToChars<ResultModifierType>(modifier.type));
+        break;
     }
   }
 
   void WalkSelect(const SelectNode& select) {
-    if (select.sample) {
-      return Refuse("USING SAMPLE");
-    }
     for (const auto& entry : select.select_list) {
       WalkOptional(entry);
     }
@@ -186,11 +153,21 @@ class V4Walker {
     WalkOptionalTableRef(select.from_table);
   }
 
+  void WalkCopy(const CopyInfo& info) {
+    WalkOptional(info.file_path_expression);
+    for (const auto& option : info.parsed_options) {
+      WalkOptional(option.second);
+    }
+    WalkOptionalNode(info.select_statement);
+  }
+
   void WalkNode(const QueryNode& node) {
     if (Refused()) {
       return;
     }
-    WalkCtes(node);
+    for (const auto& entry : node.cte_map.map) {
+      WalkOptionalNode(entry.second->query_node);
+    }
     for (const auto& modifier : node.modifiers) {
       WalkModifier(*modifier);
     }
@@ -207,19 +184,19 @@ class V4Walker {
         WalkOptionalNode(node.Cast<RecursiveCTENode>().left);
         WalkOptionalNode(node.Cast<RecursiveCTENode>().right);
         break;
+      case QueryNodeType::COPY_QUERY_NODE:
+        if (node.Cast<CopyQueryNode>().info) {
+          WalkCopy(*node.Cast<CopyQueryNode>().info);
+        }
+        break;
       default:
-        return Refuse(EnumUtil::ToChars<QueryNodeType>(node.type));
+        break;
     }
   }
 
   void WalkJoin(const JoinRef& join) {
-    switch (join.ref_type) {
-      case JoinRefType::REGULAR:
-      case JoinRefType::NATURAL:
-      case JoinRefType::CROSS:
-        break;
-      default:
-        return Refuse(StringUtil::Format("%s JOIN", EnumUtil::ToChars<JoinRefType>(join.ref_type)));
+    if (join.ref_type == JoinRefType::NEAREST) {
+      return Refuse("NEAREST JOIN");
     }
     WalkOptional(join.condition);
     WalkOptionalTableRef(join.left);
@@ -234,12 +211,25 @@ class V4Walker {
     }
   }
 
+  void WalkPivot(const PivotRef& pivot) {
+    for (const auto& aggregate : pivot.aggregates) {
+      WalkOptional(aggregate);
+    }
+    for (const auto& column : pivot.pivots) {
+      for (const auto& expression : column.pivot_expressions) {
+        WalkOptional(expression);
+      }
+      for (const auto& entry : column.entries) {
+        WalkOptional(entry.expr);
+      }
+      WalkOptionalNode(column.subquery);
+    }
+    WalkOptionalTableRef(pivot.source);
+  }
+
   void WalkTableRef(const TableRef& ref) {
     if (Refused()) {
       return;
-    }
-    if (ref.sample) {
-      return Refuse("TABLESAMPLE");
     }
     switch (ref.type) {
       case TableReferenceType::JOIN:
@@ -249,18 +239,15 @@ class V4Walker {
       case TableReferenceType::EXPRESSION_LIST:
         return WalkExpressionList(ref.Cast<ExpressionListRef>());
       case TableReferenceType::PIVOT:
-        return Refuse("PIVOT");
+        return WalkPivot(ref.Cast<PivotRef>());
       case TableReferenceType::TABLE_FUNCTION:
         return Refuse("a table function");
       case TableReferenceType::SHOW_REF:
         return Refuse("a SHOW, DESCRIBE or SUMMARIZE");
       case TableReferenceType::COLUMN_DATA:
         return Refuse("in-memory rows");
-      case TableReferenceType::BASE_TABLE:
-      case TableReferenceType::EMPTY_FROM:
-        return;
       default:
-        return Refuse(EnumUtil::ToChars<TableReferenceType>(ref.type));
+        return;
     }
   }
 
@@ -290,20 +277,20 @@ class V4Walker {
         if (!IsOrContainsLossyType(target)) {
           return false;
         }
-        Refuse("CAST to " + target.ToString());
+        Refuse("a CAST to BIT or TIMETZ");
         return true;
       }
       case ExpressionClass::TYPE:
         if (!IsOrContainsLossyType(expression.Cast<TypeExpression>())) {
           return false;
         }
-        Refuse("the type " + expression.ToString());
+        Refuse("a BIT or TIMETZ type");
         return true;
       case ExpressionClass::CONSTANT:
-        if (!LiteralBindsToLossyType(expression.Cast<ConstantExpression>().GetLiteral())) {
+        if (expression.Cast<ConstantExpression>().GetLiteral().kind != LiteralKind::BIT) {
           return false;
         }
-        Refuse("the literal " + expression.ToString());
+        Refuse("a BIT literal");
         return true;
       case ExpressionClass::FUNCTION:
         return RefusesLossyProducer(expression.Cast<FunctionExpression>().FunctionName());
