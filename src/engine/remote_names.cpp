@@ -1316,7 +1316,7 @@ string RemoteNameRefusal(const FederationCatalog& catalog, const QueryNode& node
   string refusal;
   NameWalk walk{[&](QualifiedName& name, const identifier_set_t& ctes) {
                   if (name.Path().size() == 2 && name.Schema() == catalog.GetName() && ctes.count(name.Name())) {
-                    refusal = "a CTE and a two-part table both named " + name.Name().GetIdentifierName();
+                    refusal = "a CTE and a two-part table sharing a name";
                   }
                 },
                 [&](ParsedExpression& expression) {

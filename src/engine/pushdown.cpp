@@ -1119,7 +1119,8 @@ static bool PushdownAdmitted(FederationCatalog& catalog, const string& refusal) 
   if (!logger || !logger->ShouldLog(FederationLogTypeName(), LogLevel::LOG_DEBUG)) {
     return false;
   }
-  const auto message = StringUtil::Format("pushdown declined on %s", catalog.GetName().GetIdentifierName());
+  const auto message =
+      StringUtil::Format("pushdown declined on %s: %s", catalog.GetName().GetIdentifierName(), refusal);
   if (FederationDeclineLog::First(message) || !FederationDeclineLog::Armed()) {
     FEDERATION_LOG(catalog.GetDatabase(), FederationMessage(FederationOperation::QUERY, "%s"), message);
   }
@@ -1149,7 +1150,7 @@ bool FederationCatalog::SupportsPushdown(const QueryNode& node) {
 
 static string ShadowedTableRefusal(const FederationCatalog& catalog, const QueryNode& node) {
   const auto shadowed = TableShadowedByCte(catalog, node);
-  return shadowed.Path().empty() ? string() : "a CTE named like the table " + shadowed.ToString();
+  return shadowed.Path().empty() ? string() : "a CTE named like a table of the catalog";
 }
 
 static void RefuseShadowedTableIn(const FederationCatalog& catalog, const QueryNode& node, const string& operation) {

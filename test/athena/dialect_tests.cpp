@@ -150,81 +150,104 @@ void TestAccepted() {
   CheckEq(PredicateRefusal("x > 10 AND CAST(y AS VARCHAR) <> 'a'"), "", "accepts conjunct: portable cast");
 }
 
-void TestRefusedSyntax() {
+void TestAcceptedFormerRefusals() {
+  const char* accepted[] = {
+      "WITH c AS MATERIALIZED (SELECT * FROM db.t) SELECT * FROM c",
+      "WITH c AS NOT MATERIALIZED (SELECT * FROM db.t) SELECT * FROM c",
+      "SELECT * FROM (WITH c AS MATERIALIZED (SELECT 1) SELECT * FROM c) AS s",
+      "SELECT * FROM db.t LIMIT 10%",
+      "SELECT * FROM db.t JOIN db.u ON true USING SAMPLE 10%",
+      "SELECT * FROM db.t TABLESAMPLE 10%",
+      "SELECT * FROM a.t AS x POSITIONAL JOIN b.u AS y",
+      "SELECT * FROM a.t AS x ASOF JOIN b.u AS y ON x.ts >= y.ts",
+      "SELECT * FROM db.t PIVOT (sum(v) FOR k IN ('a', 'b'))",
+      "SELECT * FROM db.t UNPIVOT (v FOR k IN (a, b))",
+      "SELECT * FROM db.t WHERE x IN (SELECT y FROM db.u TABLESAMPLE 10%)",
+      "SELECT 1 UNION ALL SELECT * FROM db.t LIMIT 10%",
+      "SELECT CAST(x AS UHUGEINT), CAST(x AS UINT128) FROM db.t",
+      "SELECT CAST(x AS UHUGEINT[3]), CAST(x AS STRUCT(a UHUGEINT)) FROM db.t",
+      "SELECT md5_number(x) FROM db.t",
+      "SELECT 340282366920938463463374607431768211455",
+      "SELECT * FROM db.t ORDER BY CAST(x AS UHUGEINT)",
+      "SELECT * FROM db.t WHERE x IN (SELECT y FROM db.u JOIN db.v ON true USING SAMPLE 10%)",
+      "WITH c AS (COPY (SELECT x FROM db.t) TO 'out.csv') SELECT * FROM db.t",
+  };
+  for (const auto* sql : accepted) {
+    CheckEq(Refusal(sql), "", string("accepts: ") + sql);
+  }
+  CheckEq(PredicateRefusal("CAST(x AS UHUGEINT) > 10"), "", "accepts conjunct: UHUGEINT cast");
+}
+
+void TestRefused() {
   const Refused refused[] = {
-      {"WITH c AS MATERIALIZED (SELECT * FROM db.t) SELECT * FROM c", "a CTE materialization hint"},
-      {"WITH c AS NOT MATERIALIZED (SELECT * FROM db.t) SELECT * FROM c", "a CTE materialization hint"},
-      {"SELECT * FROM (WITH c AS MATERIALIZED (SELECT 1) SELECT * FROM c) AS s", "a CTE materialization hint"},
-      {"SELECT * FROM db.t LIMIT 10%", "a percentage LIMIT"},
-      {"SELECT * FROM db.t JOIN db.u ON true USING SAMPLE 10%", "USING SAMPLE"},
-      {"SELECT * FROM db.t TABLESAMPLE 10%", "TABLESAMPLE"},
-      {"SELECT * FROM a.t AS x POSITIONAL JOIN b.u AS y", "POSITIONAL JOIN"},
-      {"SELECT * FROM a.t AS x ASOF JOIN b.u AS y ON x.ts >= y.ts", "ASOF JOIN"},
-      {"SELECT * FROM db.t PIVOT (sum(v) FOR k IN ('a', 'b'))", "PIVOT"},
-      {"SELECT * FROM db.t UNPIVOT (v FOR k IN (a, b))", "PIVOT"},
-      {"SELECT * FROM db.t WHERE x IN (SELECT y FROM db.u TABLESAMPLE 10%)", "TABLESAMPLE"},
-      {"SELECT * FROM db.t WHERE x IN (SELECT y FROM db.u JOIN db.v ON true USING SAMPLE 10%)", "USING SAMPLE"},
-      {"SELECT 1 UNION ALL SELECT * FROM db.t LIMIT 10%", "a percentage LIMIT"},
+      {"SELECT * FROM db.t WHERE id IN (SELECT * FROM read_csv('/home/me/ids.csv'))", "a table function"},
+      {"SELECT * FROM db.t AS a JOIN (SELECT * FROM (SELECT * FROM read_parquet('/tmp/f.parquet'))) AS b ON true",
+       "a table function"},
+      {"SELECT * FROM read_csv('kv.csv') PIVOT (sum(v) FOR k IN ('a', 'b'))", "a table function"},
+      {"SELECT * FROM range(3)", "a table function"},
+      {"WITH g AS (SELECT * FROM range(3)) SELECT * FROM g", "a table function"},
+      {"SELECT id FROM db.t UNION ALL SELECT * FROM generate_series(1, 5)", "a table function"},
+      {"SELECT * FROM a.t AS x JOIN b.u AS y NEAREST 1 BY DISTANCE abs(x.v - y.v)", "NEAREST JOIN"},
       {"SELECT * FROM (SHOW TABLES)", "a SHOW, DESCRIBE or SUMMARIZE"},
       {"SELECT * FROM (DESCRIBE db.t)", "a SHOW, DESCRIBE or SUMMARIZE"},
       {"SELECT * FROM db.t WHERE x IN (SELECT column_name FROM (SUMMARIZE db.u))", "a SHOW, DESCRIBE or SUMMARIZE"},
+      {"SELECT ath.db.t.s.f FROM ath.db.t",
+       "a column reference qualified down to the catalog and into a struct field, which the engine strips to its last "
+       "two names unless the table alias qualifies it"},
+      {"SELECT * FROM ath.db.t PIVOT (sum(ath.db.t.s.f) FOR k IN ('a', 'b'))",
+       "a column reference qualified down to the catalog and into a struct field, which the engine strips to its last "
+       "two names unless the table alias qualifies it"},
+      {"SELECT * FROM ath.db.t UNPIVOT (v FOR k IN (ath.db.t.s.f))",
+       "a column reference qualified down to the catalog and into a struct field, which the engine strips to its last "
+       "two names unless the table alias qualifies it"},
+      {"WITH c AS (COPY (SELECT * FROM (SHOW TABLES)) TO 'out.csv') SELECT * FROM db.t",
+       "a SHOW, DESCRIBE or SUMMARIZE"},
+      {"WITH c AS (COPY (SELECT x FROM db.t) TO ((SELECT 'f' FROM (SHOW TABLES) LIMIT 1))) SELECT * FROM db.t",
+       "a SHOW, DESCRIBE or SUMMARIZE"},
+      {"WITH c AS (COPY (SELECT x FROM db.t) TO 'out.csv' (DELIMITER lower((SELECT ',' FROM (SHOW TABLES))))) SELECT * "
+       "FROM "
+       "db.t",
+       "a SHOW, DESCRIBE or SUMMARIZE"},
   };
   CheckRefused(refused);
   CheckEq(PredicateRefusal("x IN (SELECT column_name FROM (SUMMARIZE db.u))"), "a SHOW, DESCRIBE or SUMMARIZE",
           "refuses conjunct: SUMMARIZE in a subquery");
-}
-
-void TestRefusedTableFunctions() {
-  const Refused refused[] = {
-      {"SELECT * FROM range(3)", "a table function"},
-      {"SELECT * FROM db.t WHERE id IN (SELECT * FROM read_csv('/home/me/ids.csv'))", "a table function"},
-      {"WITH g AS (SELECT * FROM range(3)) SELECT * FROM g", "a table function"},
-      {"SELECT id FROM db.t UNION ALL SELECT * FROM generate_series(1, 5)", "a table function"},
-      {"SELECT * FROM db.t AS a JOIN (SELECT * FROM (SELECT * FROM read_parquet('/tmp/f.parquet'))) AS b ON true",
-       "a table function"},
-  };
-  CheckRefused(refused);
   CheckEq(PredicateRefusal("id IN (SELECT * FROM read_csv('/home/me/ids.csv'))"), "a table function",
           "refuses conjunct: table function in a subquery");
+  CheckEq(Refusal("SELECT ath.db.t.s.f FROM ath.db.t, (SELECT * FROM (SHOW TABLES)) AS s"),
+          "a column reference qualified down to the catalog and into a struct field, which the engine strips to its "
+          "last two names unless the table alias qualifies it",
+          "the first refusal wins");
 }
 
 void TestRefusedLossyTypes() {
-  const Refused refused[] = {
-      {"SELECT CAST(x AS TIMETZ) FROM db.t", "CAST to TIMETZ"},
-      {"SELECT CAST(x AS TIME WITH TIME ZONE) FROM db.t", "CAST to TIME WITH TIME ZONE"},
-      {"SELECT x::timetz FROM db.t", "CAST to timetz"},
-      {"SELECT CAST(x AS UHUGEINT) FROM db.t", "CAST to UHUGEINT"},
-      {"SELECT CAST(x AS UINT128) FROM db.t", "CAST to UINT128"},
-      {"SELECT CAST(x AS BIT) FROM db.t", "CAST to BIT"},
-      {"SELECT CAST(x AS BITSTRING) FROM db.t", "CAST to BITSTRING"},
-      {"SELECT CAST(x AS TIMETZ[]) FROM db.t", "CAST to TIMETZ[]"},
-      {"SELECT CAST(x AS TIMETZ[3]) FROM db.t", "CAST to TIMETZ[3]"},
-      {"SELECT CAST(x AS STRUCT(a UHUGEINT)) FROM db.t", "CAST to STRUCT(a UHUGEINT)"},
-      {"SELECT B'101'", "the literal B'101'"},
-      {"SELECT bitstring('101', 4)", "bitstring()"},
-      {"SELECT bitstring_agg(x) FROM db.t", "bitstring_agg()"},
-      {"SELECT bitstring_agg(x, 1, 3) OVER () FROM db.t", "bitstring_agg()"},
-      {"SELECT * FROM db.t QUALIFY bitstring_agg(x, 1, 3) OVER (PARTITION BY id) IS NOT NULL", "bitstring_agg()"},
-      {"SELECT md5_number(x) FROM db.t", "md5_number()"},
-      {"SELECT get_current_time()", "get_current_time()"},
-      {"SELECT current_time", "current_time"},
-      {"SELECT CURRENT_TIME FROM db.t", "current_time"},
-      {"SELECT * FROM db.t ORDER BY CAST(x AS TIMETZ)", "CAST to TIMETZ"},
-      {"SELECT * FROM db.t WHERE x = (SELECT max(CAST(y AS UHUGEINT)) FROM db.u)", "CAST to UHUGEINT"},
-      {"SELECT CAST(x AS MAP(VARCHAR, UINT128)) FROM db.t", "CAST to MAP(VARCHAR, UINT128)"},
-      {"SELECT CAST(x AS UNION(a BIT, b INTEGER)) FROM db.t", "CAST to UNION(a BIT, b INTEGER)"},
-      {"SELECT 340282366920938463463374607431768211455", "the literal 340282366920938463463374607431768211455"},
-      {"SELECT * FROM (VALUES (CAST('10:00:00+05' AS TIMETZ))) AS v(t)", "CAST to TIMETZ"},
-      {"SELECT * FROM db.t WHERE x IN (SELECT * FROM (VALUES (B'101')) AS v(b))", "the literal B'101'"},
-      {"WITH v(u) AS (VALUES (CAST(1 AS UHUGEINT))) SELECT * FROM v", "CAST to UHUGEINT"},
-      {"SELECT x FROM db.t GROUP BY x HAVING bitstring_agg(x) IS NOT NULL", "bitstring_agg()"},
-      {"SELECT 1 FROM db.t GROUP BY CAST(x AS BIT)", "CAST to BIT"},
-      {"WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT CAST(n AS BIT) FROM r) SELECT * FROM r", "CAST to BIT"},
+  const char* refused[] = {
+      "SELECT CAST(x AS BIT), CAST(x AS BITSTRING) FROM db.t",
+      "SELECT B'101', bitstring('101', 4)",
+      "SELECT bitstring_agg(x) FROM db.t",
+      "SELECT bitstring_agg(x, 1, 3) OVER () FROM db.t",
+      "SELECT CAST(x AS TIMETZ), CAST(x AS TIME WITH TIME ZONE), TIMETZ '10:00:00+05' FROM db.t",
+      "SELECT CAST(x AS TIMETZ[3]), CAST(x AS STRUCT(a TIME WITH TIME ZONE)) FROM db.t",
+      "SELECT get_current_time(), current_time FROM db.t",
+      "SELECT * FROM db.t ORDER BY CAST(x AS TIMETZ)",
+      "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT CAST(n AS BIT) FROM r) SELECT * FROM r",
+      "SELECT x FROM db.t QUALIFY bitstring_agg(x) OVER () IS NOT NULL",
+      "SELECT x::TIMETZ, CAST(m AS MAP(VARCHAR, UINT128)), CAST(u AS UNION(a BIT, b INTEGER)) FROM db.t",
+      "SELECT * FROM (VALUES (TIMETZ '10:00:00+05', B'101')) AS v(t, b)",
+      "SELECT count(*) FROM db.t HAVING bitstring_agg(x) IS NOT NULL",
+      "SELECT CAST(x AS BIT) FROM db.t GROUP BY CAST(x AS BIT)",
+      "SELECT CURRENT_TIME FROM db.t",
+      "SELECT TRY_CAST(x AS bitstring) FROM db.t",
+      "SELECT CAST(x AS MAP(VARCHAR, TIMETZ)) FROM db.t",
+      "SELECT * FROM db.t PIVOT (sum(CAST(v AS BIT)) FOR k IN ('a', 'b'))",
+      "WITH c AS MATERIALIZED (SELECT TIMETZ '07:08:09+03' FROM db.t) SELECT * FROM c",
   };
-  CheckRefused(refused);
-  CheckEq(PredicateRefusal("CAST(x AS UHUGEINT) > 10"), "CAST to UHUGEINT", "refuses conjunct: UHUGEINT cast");
+  for (const auto* sql : refused) {
+    Check(!Refusal(sql).empty(), string("keeps BIT and TIMETZ local: ") + sql);
+  }
+  CheckEq(PredicateRefusal("CAST(x AS BIT) IS NOT NULL"), "a CAST to BIT or TIMETZ", "refuses a BIT predicate");
   CheckEq(PredicateRefusal("x > 1 AND current_time > CAST('10:00' AS TIME)"), "current_time",
-          "refuses conjunct: current_time");
+          "refuses a current_time predicate");
 }
 
 void TestRender() {
@@ -241,8 +264,8 @@ void TestRender() {
 int main() {
   TestProfileSelection();
   TestAccepted();
-  TestRefusedSyntax();
-  TestRefusedTableFunctions();
+  TestAcceptedFormerRefusals();
+  TestRefused();
   TestRefusedLossyTypes();
   TestRender();
   std::printf("dialect_tests: %d checks, %d failures\n", g_checks, g_failures);

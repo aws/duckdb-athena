@@ -149,8 +149,13 @@ FED_TEST(CatalogWritesShipEachKindAndAnswerTheCount) {
       f.RunsOnce(c, "4");
     }
     StructFieldReferenceKeepsTheWriteLocal(f);
-    f.RefusedUnsent({"CREATE VIEW over a table function", "CREATE VIEW ath.sales.tf AS SELECT * FROM range(3)", ""},
-                    "CREATE VIEW cannot run");
+    f.RefusedUnsent(
+        {"CREATE VIEW over a table function", "CREATE VIEW ath.sales.tf AS SELECT * FROM read_csv('ids.csv')", ""},
+        "body is not pushed down: a table function");
+    f.RefusedUnsent({"CREATE VIEW over SHOW", "CREATE VIEW ath.sales.sh AS SELECT * FROM (SHOW TABLES)", ""},
+                    "body is not pushed down: a SHOW, DESCRIBE or SUMMARIZE");
+    f.RefusedUnsent({"CREATE VIEW over range()", "CREATE VIEW ath.sales.gen AS SELECT * FROM range(3)", ""},
+                    "body is not pushed down: a table function");
     f.Answers(0);
     f.RunsOnce({"DROP TABLE with an unused remote Count row", kDropRecent, kDropRecentWire}, "");
     CreateTableWithKeepsItsClause(f);
