@@ -335,11 +335,15 @@ struct ValidationView {
   ~ValidationView() { ArrowArrayViewReset(&view); }
 };
 
-template <class T>
-void CheckUnalignedNumeric(::ArrowType type, T value) {
+template <class T, ::ArrowType type>
+void CheckUnalignedNumeric(T value) {
   for (size_t displacement = 0; displacement < 8; ++displacement) {
     ValidationView owner(type);
     auto& view = owner.view;
+    if (view.storage_type != type) {
+      Check(false, "numeric view uses the requested storage type");
+      return;
+    }
     std::vector<uint8_t> storage(displacement + sizeof(T) * 2);
     std::memcpy(storage.data() + displacement + sizeof(T), &value, sizeof(T));
     view.offset = 1;
@@ -429,15 +433,15 @@ FED_TEST(NanoarrowOffsetBoundsRetainValidAndInvalidControls) {
 }
 
 FED_TEST(NanoarrowGettersReadUnalignedSlicedValues) {
-  CheckUnalignedNumeric<int16_t>(NANOARROW_TYPE_INT16, 42);
-  CheckUnalignedNumeric<uint16_t>(NANOARROW_TYPE_UINT16, 42);
-  CheckUnalignedNumeric<int32_t>(NANOARROW_TYPE_INT32, 42);
-  CheckUnalignedNumeric<uint32_t>(NANOARROW_TYPE_UINT32, 42);
-  CheckUnalignedNumeric<int64_t>(NANOARROW_TYPE_INT64, 42);
-  CheckUnalignedNumeric<uint64_t>(NANOARROW_TYPE_UINT64, 42);
-  CheckUnalignedNumeric<float>(NANOARROW_TYPE_FLOAT, 42.0F);
-  CheckUnalignedNumeric<double>(NANOARROW_TYPE_DOUBLE, 42.0);
-  CheckUnalignedNumeric<uint16_t>(NANOARROW_TYPE_HALF_FLOAT, 0x5140);
+  CheckUnalignedNumeric<int16_t, NANOARROW_TYPE_INT16>(42);
+  CheckUnalignedNumeric<uint16_t, NANOARROW_TYPE_UINT16>(42);
+  CheckUnalignedNumeric<int32_t, NANOARROW_TYPE_INT32>(42);
+  CheckUnalignedNumeric<uint32_t, NANOARROW_TYPE_UINT32>(42);
+  CheckUnalignedNumeric<int64_t, NANOARROW_TYPE_INT64>(42);
+  CheckUnalignedNumeric<uint64_t, NANOARROW_TYPE_UINT64>(42);
+  CheckUnalignedNumeric<float, NANOARROW_TYPE_FLOAT>(42.0F);
+  CheckUnalignedNumeric<double, NANOARROW_TYPE_DOUBLE>(42.0);
+  CheckUnalignedNumeric<uint16_t, NANOARROW_TYPE_HALF_FLOAT>(0x5140);
   CheckUnalignedOffsets<int32_t>(NANOARROW_TYPE_STRING, NANOARROW_TYPE_LIST);
   CheckUnalignedOffsets<int64_t>(NANOARROW_TYPE_LARGE_STRING, NANOARROW_TYPE_LARGE_LIST);
   for (size_t displacement = 0; displacement < 8; ++displacement) {
